@@ -5,15 +5,28 @@ protocol SpeechSynthesizing: Sendable {
 }
 
 final class ElevenLabsClient: SpeechSynthesizing {
+    static let voiceDefaultsKey = "ridecast.voiceID"
+
     private let apiKey: String
-    private let voiceID: String
+    private let defaultVoiceID: String
 
     init(apiKey: String, voiceID: String) {
         self.apiKey = apiKey
-        self.voiceID = voiceID
+        self.defaultVoiceID = voiceID
     }
 
+    /// Uses the user-selected voice (persisted) or the default.
     func synthesize(text: String) async throws -> Data {
+        let vid = UserDefaults.standard.string(forKey: Self.voiceDefaultsKey) ?? defaultVoiceID
+        return try await synth(text: text, voiceID: vid)
+    }
+
+    /// Explicit voice — used by the in-app voice preview.
+    func synthesize(text: String, voiceID: String) async throws -> Data {
+        try await synth(text: text, voiceID: voiceID)
+    }
+
+    private func synth(text: String, voiceID: String) async throws -> Data {
         let urlString = "https://api.elevenlabs.io/v1/text-to-speech/\(voiceID)?output_format=mp3_44100_128"
         var request = URLRequest(url: URL(string: urlString)!)
         request.httpMethod = "POST"
@@ -23,7 +36,12 @@ final class ElevenLabsClient: SpeechSynthesizing {
         let body: [String: Any] = [
             "text": text,
             "model_id": "eleven_v3",
-            "voice_settings": ["stability": 0.5, "similarity_boost": 0.75] as [String: Any]
+            // stability 0.0 = v3 "Creative" → widest emotional range; tags perform hardest.
+            "voice_settings": [
+                "stability": 0.0,
+                "similarity_boost": 0.75,
+                "use_speaker_boost": true
+            ] as [String: Any]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

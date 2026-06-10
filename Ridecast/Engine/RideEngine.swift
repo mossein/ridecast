@@ -14,7 +14,12 @@ final class RideEngine {
 
     private(set) var poiStates: [String: POIPrefetchState] = [:]
     private(set) var currentlyPlayingPOIId: String?
+    private(set) var currentNarrationTitle: String?
+    private(set) var isTestRunning = false
     var chattiness: Chattiness = .normal
+
+    /// Title while a narration plays, nil when it ends. Used to drive the Live Activity.
+    var onNarrationChange: ((String?) -> Void)?
 
     private let pois: [POI]
     private let scriptClient: any ScriptGenerating
@@ -58,6 +63,8 @@ final class RideEngine {
     func handleLocation(_ location: CLLocation) {
         recentLocations.append(location)
         if recentLocations.count > recentCapacity { recentLocations.removeFirst() }
+
+        if isDynamicRiding { dynamicTick(location) }
 
         for poi in pois {
             let poiLoc = CLLocation(latitude: poi.lat, longitude: poi.lon)
@@ -139,16 +146,316 @@ final class RideEngine {
 
     private func trigger(poi: POI, url: URL) {
         currentlyPlayingPOIId = poi.id
+        currentNarrationTitle = poi.name
         lastPlaybackTime = Date()
         historyStore.record(poiId: poi.id)
         DebugLog.shared.log("RideEngine: ▶ \(poi.name)")
+        onNarrationChange?(poi.name)
 
         audioController.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             self.currentlyPlayingPOIId = nil
+            self.currentNarrationTitle = nil
+            self.onNarrationChange?(nil)
             DebugLog.shared.log("RideEngine: ▶ done")
         }
         audioController.play(url: url, label: poi.name)
+    }
+
+    // MARK: - Dynamic ride (on-the-fly narration)
+
+    private(set) var isDynamicRiding = false
+    private var welcomeInFlight = false
+    private var scoutTask: Task<Void, Never>?
+    private var scouted: (url: URL, place: String, target: CLLocation, readyAt: Date)?
+    private var mentionedPlaces: [String] = []
+    private var dynamicPlayCount = 0
+
+    /// Min gap between dynamic narrations; scouting starts ~2 min before the gap closes.
+    private var dynamicIntervalSec: TimeInterval {
+        switch chattiness {
+        case .rare: 540
+        case .normal: 360
+        case .chatty: 210
+        }
+    }
+
+    /// The first narration after the welcome comes fast so the ride doesn't feel dead;
+    /// after that it settles into the chattiness cadence.
+    private var pacingInterval: TimeInterval {
+        dynamicPlayCount == 0 ? 75 : dynamicIntervalSec
+    }
+
+    func startDynamicRide() {
+        guard !isDynamicRiding else { return }
+        isDynamicRiding = true
+        mentionedPlaces = []
+        dynamicPlayCount = 0
+        DebugLog.shared.log("RideEngine: dynamic ride on — welcoming")
+        playWelcome()
+    }
+
+    func stopDynamicRide() {
+        isDynamicRiding = false
+        welcomeInFlight = false
+        scoutTask?.cancel()
+        scoutTask = nil
+        discardScouted(reason: nil)
+    }
+
+    private func discardScouted(reason: String?) {
+        if let s = scouted {
+            try? FileManager.default.removeItem(at: s.url)
+            if let reason { DebugLog.shared.log("RideEngine: scout discarded — \(reason)") }
+        }
+        scouted = nil
+    }
+
+    private var timeSinceLastPlayback: TimeInterval {
+        guard let last = lastPlaybackTime else { return .greatestFiniteMagnitude }
+        return Date().timeIntervalSince(last)
+    }
+
+    private func dynamicTick(_ location: CLLocation) {
+        guard !welcomeInFlight else { return }
+
+        if let s = scouted {
+            if Date().timeIntervalSince(s.readyAt) > 360 {
+                discardScouted(reason: "stale, rider likely turned")
+            } else if location.distance(from: s.target) <= 250,
+                      currentlyPlayingPOIId == nil,
+                      timeSinceLastPlayback >= pacingInterval {
+                playScouted(s)
+            }
+        } else if scoutTask == nil,
+                  location.course >= 0,
+                  location.speed > 1.5,
+                  timeSinceLastPlayback >= pacingInterval - 120 {
+            kickScout(from: location)
+        }
+    }
+
+    private func playWelcome() {
+        welcomeInFlight = true
+        onNeedsLocation?({ [weak self] location in
+            guard let self, self.isDynamicRiding else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let place: String
+                    if let location {
+                        place = await self.reverseGeocode(location)
+                    } else {
+                        place = "the city"
+                    }
+                    DebugLog.shared.log("RideEngine: welcome — from \(place)")
+                    let track = await self.fetchNowPlaying()
+                    let script = try await self.scriptClient.generateWelcome(place: place, nowPlaying: track)
+                    DebugLog.shared.log("script ▸ \(script)")
+                    let audio = try await self.ttsClient.synthesize(text: script)
+
+                    let url = FileManager.default.temporaryDirectory
+                        .appending(path: "ridecast-welcome-\(UUID().uuidString).mp3")
+                    try audio.write(to: url, options: .atomic)
+
+                    guard self.isDynamicRiding, self.currentlyPlayingPOIId == nil else {
+                        try? FileManager.default.removeItem(at: url)
+                        self.welcomeInFlight = false
+                        return
+                    }
+                    self.mentionedPlaces.append(place)
+                    self.currentlyPlayingPOIId = "__welcome__"
+                    self.currentNarrationTitle = "Tonight's ride"
+                    self.lastPlaybackTime = Date()
+                    self.onNarrationChange?("Tonight's ride")
+                    self.audioController.onPlaybackFinished = { [weak self] in
+                        guard let self else { return }
+                        self.currentlyPlayingPOIId = nil
+                        self.currentNarrationTitle = nil
+                        self.onNarrationChange?(nil)
+                        self.welcomeInFlight = false
+                        try? FileManager.default.removeItem(at: url)
+                        DebugLog.shared.log("RideEngine: welcome ▶ done")
+                    }
+                    self.audioController.play(url: url, label: "Welcome")
+                } catch {
+                    DebugLog.shared.log("RideEngine: welcome failed — \(error.localizedDescription)")
+                    self.welcomeInFlight = false
+                }
+            }
+        })
+    }
+
+    private func kickScout(from location: CLLocation) {
+        let course = location.course
+        let aheadM = min(max(location.speed * 75, 250), 700)
+        let target = project(from: location, bearing: course, distance: aheadM)
+        let heading = cardinal(course)
+
+        scoutTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let here = await self.reverseGeocode(location)
+                let there = await self.reverseGeocode(target)
+                DebugLog.shared.log("RideEngine: scouting \(there) (\(Int(aheadM))m \(heading) of \(here))")
+
+                let track = await self.fetchNowPlaying()
+                let script = try await self.scriptClient.generateOnTheFly(
+                    heading: heading,
+                    currentStreet: here,
+                    targetPlace: there,
+                    alreadyMentioned: self.mentionedPlaces,
+                    nowPlaying: track
+                )
+                DebugLog.shared.log("script ▸ \(script)")
+                let audio = try await self.ttsClient.synthesize(text: script)
+
+                let url = FileManager.default.temporaryDirectory
+                    .appending(path: "ridecast-scout-\(UUID().uuidString).mp3")
+                try audio.write(to: url, options: .atomic)
+
+                guard self.isDynamicRiding else {
+                    try? FileManager.default.removeItem(at: url)
+                    self.scoutTask = nil
+                    return
+                }
+                self.scouted = (url, there, target, Date())
+                DebugLog.shared.log("RideEngine: scout ready — \(there), will narrate when close")
+            } catch {
+                DebugLog.shared.log("RideEngine: scout failed — \(error.localizedDescription)")
+            }
+            self.scoutTask = nil
+        }
+    }
+
+    private func playScouted(_ s: (url: URL, place: String, target: CLLocation, readyAt: Date)) {
+        scouted = nil
+        dynamicPlayCount += 1
+        mentionedPlaces.append(s.place)
+        currentlyPlayingPOIId = "__scout__"
+        currentNarrationTitle = s.place
+        lastPlaybackTime = Date()
+        DebugLog.shared.log("RideEngine: ▶ scout — \(s.place)")
+        onNarrationChange?(s.place)
+
+        let url = s.url
+        audioController.onPlaybackFinished = { [weak self] in
+            guard let self else { return }
+            self.currentlyPlayingPOIId = nil
+            self.currentNarrationTitle = nil
+            self.onNarrationChange?(nil)
+            try? FileManager.default.removeItem(at: url)
+            DebugLog.shared.log("RideEngine: scout ▶ done")
+        }
+        audioController.play(url: url, label: s.place)
+    }
+
+    private func project(from loc: CLLocation, bearing: Double, distance: Double) -> CLLocation {
+        let rad = bearing * .pi / 180
+        let dLat = distance * cos(rad) / 111_320
+        let dLon = distance * sin(rad) / (111_320 * cos(loc.coordinate.latitude * .pi / 180))
+        return CLLocation(
+            latitude: loc.coordinate.latitude + dLat,
+            longitude: loc.coordinate.longitude + dLon
+        )
+    }
+
+    private func cardinal(_ degrees: Double) -> String {
+        let dirs = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+        let idx = Int(((degrees + 22.5).truncatingRemainder(dividingBy: 360)) / 45)
+        return dirs[max(0, min(7, idx))]
+    }
+
+    // MARK: - Ad-hoc "narrate here" test
+
+    func narrateSurroundings() {
+        guard !isTestRunning, currentlyPlayingPOIId == nil else {
+            DebugLog.shared.log("RideEngine: test skipped — already busy")
+            return
+        }
+        isTestRunning = true
+        DebugLog.shared.log("RideEngine: ── narrate-surroundings test ──")
+
+        onNeedsLocation?({ [weak self] location in
+            guard let self else { return }
+            guard let location else {
+                DebugLog.shared.log("RideEngine: test — no location available")
+                self.isTestRunning = false
+                return
+            }
+            self.runSurroundingsTest(at: location)
+        })
+    }
+
+    /// Set by AppState: hands back a one-shot location (or nil).
+    var onNeedsLocation: ((@escaping (CLLocation?) -> Void) -> Void)?
+
+    /// Set by AppState: returns "Track — Artist" if Spotify is playing, else nil.
+    var nowPlayingProvider: (() async -> String?)?
+
+    private func fetchNowPlaying() async -> String? {
+        let track = await nowPlayingProvider?() ?? nil
+        if let track { DebugLog.shared.log("RideEngine: now playing — \(track)") }
+        return track
+    }
+
+    private func runSurroundingsTest(at location: CLLocation) {
+        Task { [weak self] in
+            guard let self else { return }
+            let t0 = Date()
+            do {
+                let place = await reverseGeocode(location)
+                DebugLog.shared.log("RideEngine: test — place = \(place), generating")
+
+                let track = await fetchNowPlaying()
+                let script = try await scriptClient.generateAmbient(place: place, nowPlaying: track)
+                DebugLog.shared.log("script ▸ \(script)")
+                DebugLog.shared.log("RideEngine: test — script \(script.count) chars, synthesizing")
+
+                let audio = try await ttsClient.synthesize(text: script)
+                DebugLog.shared.log("RideEngine: test — audio \(audio.count / 1024) KB")
+
+                let url = FileManager.default.temporaryDirectory
+                    .appending(path: "ridecast-test-\(UUID().uuidString).mp3")
+                try audio.write(to: url, options: .atomic)
+
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(t0))
+                DebugLog.shared.log("RideEngine: test — ready in \(elapsed)s ▶")
+
+                currentlyPlayingPOIId = "__test__"
+                currentNarrationTitle = place
+                onNarrationChange?(place)
+                audioController.onPlaybackFinished = { [weak self] in
+                    guard let self else { return }
+                    self.currentlyPlayingPOIId = nil
+                    self.currentNarrationTitle = nil
+                    self.onNarrationChange?(nil)
+                    self.isTestRunning = false
+                    try? FileManager.default.removeItem(at: url)
+                    DebugLog.shared.log("RideEngine: test ▶ done")
+                }
+                audioController.play(url: url, label: "Test — \(place)")
+            } catch {
+                DebugLog.shared.log("RideEngine: test failed — \(error.localizedDescription)")
+                isTestRunning = false
+            }
+        }
+    }
+
+    private func reverseGeocode(_ loc: CLLocation) async -> String {
+        let geocoder = CLGeocoder()
+        let marks = try? await geocoder.reverseGeocodeLocation(loc)
+        guard let pm = marks?.first else { return "this spot" }
+
+        // Prefer a named landmark (areasOfInterest) — that's the concrete hook.
+        if let landmark = pm.areasOfInterest?.first {
+            if let hood = pm.subLocality ?? pm.locality {
+                return "\(landmark), in \(hood)"
+            }
+            return landmark
+        }
+        let parts = [pm.thoroughfare, pm.subLocality ?? pm.locality].compactMap { $0 }
+        return parts.isEmpty ? "this spot" : parts.joined(separator: ", ")
     }
 
     // MARK: - Prefetch
