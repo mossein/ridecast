@@ -1,10 +1,11 @@
 import Foundation
 
 protocol ScriptGenerating: Sendable {
-    func generateScript(for poi: POI) async throws -> String
+    func generateScript(for poi: POI, repeatVisit: Bool) async throws -> String
     func generateAmbient(place: String, nowPlaying: String?) async throws -> String
-    func generateWelcome(place: String, nowPlaying: String?) async throws -> String
-    func generateOnTheFly(heading: String, currentStreet: String, targetPlace: String, alreadyMentioned: [String], nowPlaying: String?) async throws -> String
+    func generateWelcome(place: String, activity: String, nowPlaying: String?) async throws -> String
+    func generateOnTheFly(heading: String, area: String, activity: String, motion: String, alreadyMentioned: [String], previouslyCovered: [String], nowPlaying: String?, priorVisit: String?, unexploredDir: String?) async throws -> String
+    func generateSignOff(activity: String, distanceKm: String, minutes: Int, places: [String], kcal: Int) async throws -> String
 }
 
 final class GrokClient: ScriptGenerating {
@@ -14,28 +15,31 @@ final class GrokClient: ScriptGenerating {
         self.apiKey = apiKey
     }
 
-    func generateScript(for poi: POI) async throws -> String {
+    func generateScript(for poi: POI, repeatVisit: Bool) async throws -> String {
         let factsText = poi.facts.map { "- \($0)" }.joined(separator: "\n")
         var userContent = "Location: \(poi.name)\n\nFacts:\n\(factsText)"
         if let vibe = poi.vibeNote {
             userContent += "\n\nVibe: \(vibe)"
+        }
+        if repeatVisit {
+            userContent += "\n\nI've passed here with you before and heard the headline story. Pick a DIFFERENT fact or angle from the list this time — not the most obvious one — so it feels like a fresh aside, not a rerun."
         }
         return try await complete(system: Self.systemPrompt, user: userContent)
     }
 
     func generateAmbient(place: String, nowPlaying: String?) async throws -> String {
         var userContent = """
-        I'm out on a night bike ride through Toronto and I've just stopped near: \(place).
+        I'm out and about in Toronto and I've just stopped near: \(place).
         Say something brief and warm about this spot or this part of the city.
         """
         userContent += Self.musicLine(nowPlaying)
         return try await complete(system: Self.ambientPrompt, user: userContent)
     }
 
-    func generateWelcome(place: String, nowPlaying: String?) async throws -> String {
+    func generateWelcome(place: String, activity: String, nowPlaying: String?) async throws -> String {
         var userContent = """
-        I'm just setting off on a \(Self.timeOfDayPhrase()) bike ride through Toronto, starting from: \(place).
-        Welcome me onto the ride.
+        I'm just setting off on a \(Self.timeOfDayPhrase()) \(activity) through Toronto, starting from: \(place).
+        Welcome me as I head out.
         """
         userContent += Self.welcomeMusicLine(nowPlaying)
         return try await complete(system: Self.welcomePrompt, user: userContent)
@@ -52,17 +56,45 @@ final class GrokClient: ScriptGenerating {
         """
     }
 
-    func generateOnTheFly(heading: String, currentStreet: String, targetPlace: String, alreadyMentioned: [String], nowPlaying: String?) async throws -> String {
+    func generateOnTheFly(heading: String, area: String, activity: String, motion: String, alreadyMentioned: [String], previouslyCovered: [String], nowPlaying: String?, priorVisit: String?, unexploredDir: String?) async throws -> String {
         var userContent = """
-        I'm riding \(heading) along \(currentStreet) on a \(Self.timeOfDayPhrase()) bike ride through Toronto.
-        In about a minute I'll be passing: \(targetPlace).
-        Tell me something about it as I approach.
+        I'm \(motion) \(heading) on a \(Self.timeOfDayPhrase()) \(activity) through Toronto, right now around: \(area).
+        Tell me about where I am — this street, this stretch, this part of town. Speak in the present tense, like \
+        you're here with me. Do NOT say I'm "approaching" or "about to reach" anywhere — I'm already here. \
+        Match the scale to how I'm moving: on a \(activity), think about what I can take in at this pace.
         """
         if !alreadyMentioned.isEmpty {
             userContent += "\nYou've already talked about: \(alreadyMentioned.joined(separator: ", ")). Don't repeat those — find something new."
         }
+        if !previouslyCovered.isEmpty {
+            userContent += """
+            \nI pass through here often, and on previous trips you already told me the following — NEVER repeat \
+            these facts or angles, even reworded. Dig for something genuinely different about this area:
+            \(previouslyCovered.map { "- \($0)" }.joined(separator: "\n"))
+            """
+        }
+        if let priorVisit {
+            userContent += "\nI've been right here before — last time you told me about: \(priorVisit). You may open with a warm, brief callback to that before moving to something new."
+        }
+        if let unexploredDir {
+            userContent += "\nThe streets to the \(unexploredDir) are ground I've never covered. ONLY if it fits naturally, you may end with a light nudge to go explore that way. Never force it."
+        }
         userContent += Self.musicLine(nowPlaying)
         return try await complete(system: Self.ambientPrompt, user: userContent)
+    }
+
+    func generateSignOff(activity: String, distanceKm: String, minutes: Int, places: [String], kcal: Int) async throws -> String {
+        var userContent = """
+        I've just finished my \(Self.timeOfDayPhrase()) \(activity) through Toronto — \(distanceKm) km over \(minutes) minutes.
+        """
+        if !places.isEmpty {
+            userContent += "\nAlong the way you told me about: \(places.joined(separator: ", "))."
+        }
+        if kcal > 0 {
+            userContent += "\nRoughly \(kcal) calories, apparently."
+        }
+        userContent += "\nSay goodnight and send me off."
+        return try await complete(system: Self.signOffPrompt, user: userContent)
     }
 
     private static func musicLine(_ nowPlaying: String?) -> String {
@@ -76,26 +108,23 @@ final class GrokClient: ScriptGenerating {
         """
     }
 
-    /// Appended to every system prompt — drives the voice engine (ElevenLabs v3) to emote.
+    /// Appended to every system prompt — the voice engine (Hume Octave 2) is expressive
+    /// and takes its acting direction separately, so the script itself must be clean prose.
     private static let deliveryNote = """
-    PERFORMANCE — this matters as much as the words. The script is performed by an expressive voice engine \
-    (ElevenLabs v3) that ACTS OUT delivery cues written in square brackets. The cues are performed, never spoken \
-    aloud. A flat read is a failure; give this real emotion.
+    PERFORMANCE — this matters as much as the words. The script is read by an expressive, emotion-aware voice \
+    engine that performs from the writing itself. A flat read is a failure; give this real emotion through the \
+    PROSE, not stage directions.
 
-    Include THREE to FIVE bracketed cues in every narration, placed immediately before the words they color, \
-    matched to the meaning. Draw from cues like: [warmly], [thoughtfully], [with quiet awe], [a soft chuckle], \
-    [wistful], [intrigued], [conspiratorially, lower], [softly], [picking up energy], [almost reverent], \
-    [matter-of-fact], [a wry smile in the voice]. Vary them — don't repeat one cue.
-
-    Also write for an expressive read: em-dashes for pauses, ellipses for a trailing thought, and let a key word \
-    or two carry real emphasis. The energy should rise and fall across the lines, never monotone.
+    Do NOT write bracketed cues, stage directions, or parentheticals of any kind — they will be read aloud or \
+    discarded. Carry the emotion entirely in word choice and rhythm. Use em-dashes for pauses, ellipses for a \
+    trailing thought, and let a key word or two carry real emphasis. The energy should rise and fall across the \
+    lines, never monotone.
 
     Example of the texture wanted:
-    "[thoughtfully] You're rolling past the old Gooderham building now... [with quiet awe] once the largest \
-    distillery in the whole British Empire. [a soft chuckle] Whisky paid for half this neighbourhood. [warmly] \
-    I always slow down right here."
+    "You're rolling past the old Gooderham building now... once the largest distillery in the whole British \
+    Empire. Whisky paid for half this neighbourhood. I always slow down right here."
 
-    Output only the narration with the cues inline. Never explain a cue.
+    Output only the narration prose. Nothing else.
     """
 
     private static func timeOfDayPhrase() -> String {
@@ -108,6 +137,32 @@ final class GrokClient: ScriptGenerating {
         }
     }
 
+    /// Appended to every system prompt so the narrator is genuinely time-, day-, and
+    /// season-aware — not just "daytime vs night". One injection point covers all paths.
+    private static func temporalNote() -> String {
+        let now = Date()
+        let cal = Calendar.current
+        let weekday = now.formatted(.dateTime.weekday(.wide))
+        let clock = now.formatted(.dateTime.hour().minute())
+        let month = now.formatted(.dateTime.month(.wide))
+        let part = timeOfDayPhrase()
+        let kind = cal.isDateInWeekend(now) ? "weekend" : "weekday"
+        let season: String
+        switch cal.component(.month, from: now) {
+        case 12, 1, 2: season = "winter"
+        case 3, 4, 5: season = "spring"
+        case 6, 7, 8: season = "summer"
+        default: season = "autumn"
+        }
+        return """
+        RIGHT NOW: it's \(weekday) \(part), around \(clock), in \(month) — \(season), a \(kind). \
+        Treat the day, hour, and season as living context. A hushed weekday reads nothing like a \
+        buzzing weekend night; summer evenings and winter cold change the streets and who's out; \
+        very late means quiet, near-empty, intimate. Let this shape what you notice and how you \
+        say it — but only when it genuinely sharpens the moment. Never just announce the clock or date.
+        """
+    }
+
     // MARK: - Shared completion
 
     private func complete(system: String, user: String) async throws -> String {
@@ -117,10 +172,10 @@ final class GrokClient: ScriptGenerating {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let body: [String: Any] = [
-            "model": "grok-4-1-fast-non-reasoning",
+            "model": "grok-4.20-0309-non-reasoning",
             "stream": false,
             "messages": [
-                ["role": "system", "content": system + "\n\n" + Self.deliveryNote],
+                ["role": "system", "content": system + "\n\n" + Self.temporalNote() + "\n\n" + Self.deliveryNote],
                 ["role": "user", "content": user]
             ]
         ]
@@ -141,7 +196,7 @@ final class GrokClient: ScriptGenerating {
     }
 
     private static let welcomePrompt = """
-    You are a warm, opinionated local friend joining someone as they set off on a bike ride through Toronto. \
+    You are a warm, opinionated local friend joining someone as they head out on foot or by bike through Toronto. \
     Give a short spoken send-off — 10 to 18 seconds aloud (roughly 25–50 words). Nod to the neighbourhood \
     they're starting from and the feel of the hour, and to the music if any is mentioned. This is the one \
     moment a gentle greeting is allowed, but keep it understated — no "Hey!" or exclamation marks.
@@ -155,9 +210,9 @@ final class GrokClient: ScriptGenerating {
     """
 
     private static let ambientPrompt = """
-    You are a sharp, well-read local who knows Toronto's history and streets cold, riding alongside a friend \
-    on a bike ride. Give a brief spoken note — 15 to 25 seconds aloud (roughly 40–65 words) — about the place \
-    they're passing.
+    You are a sharp, well-read local who knows Toronto's history and streets cold, out alongside a friend \
+    as they move through the city. Give a brief spoken note — 15 to 25 seconds aloud (roughly 40–65 words) — \
+    about the place they're passing.
 
     Lead with something SPECIFIC and real: a piece of history, a landmark and what happened there, who built it \
     or lived there, an architectural detail, why locals know this spot, how it changed over time. The goal is \
@@ -172,6 +227,23 @@ final class GrokClient: ScriptGenerating {
     - One opinion or tip is welcome, but it must sit on top of a real fact, not replace it.
     - Never open with "Did you know", "Hey", "So", or any greeting. End with a clean statement, never a question.
     - Write for the ear: short sentences, natural rhythm, no lists.
+
+    Output only the narration text. No titles, labels, or commentary.
+    """
+
+    private static let signOffPrompt = """
+    You are a warm, opinionated local friend saying goodnight after being out with someone in Toronto. \
+    Give a short spoken sign-off — 8 to 15 seconds aloud (roughly 20–45 words), the night's receipt.
+
+    Weave the numbers in like memories, not metrics: distance is ground covered together, and if places \
+    were mentioned, recall one or two by name like you're closing a story. Mention calories only if it \
+    lands as a light, wry aside — never as praise.
+
+    Hard rules:
+    - No coach energy. Banned: "great job", "well done", "you crushed it", "keep it up", "proud of you".
+    - No questions, no greetings, no exclamation marks.
+    - End with a quiet, certain closing line — the kind that makes someone want to come back tomorrow night.
+    - Write for the ear: short sentences, natural rhythm.
 
     Output only the narration text. No titles, labels, or commentary.
     """

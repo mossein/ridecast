@@ -18,6 +18,16 @@ final class RideEngine {
     private(set) var isTestRunning = false
     var chattiness: Chattiness = .normal
 
+    /// The story currently being told, with the place it's about. Drives the in-app
+    /// "story bloom" hero moment (the card + map recenter). Set whenever a narration
+    /// starts, cleared when it ends. Carries the coordinate `currentNarrationTitle` can't.
+    struct ActiveStory: Identifiable, Equatable, Sendable {
+        let id = UUID()
+        let place: String
+        let coordinate: Coord?
+    }
+    private(set) var currentStory: ActiveStory?
+
     /// Title while a narration plays, nil when it ends. Used to drive the Live Activity.
     var onNarrationChange: ((String?) -> Void)?
 
@@ -64,6 +74,7 @@ final class RideEngine {
         recentLocations.append(location)
         if recentLocations.count > recentCapacity { recentLocations.removeFirst() }
 
+        updateMotion(location)
         if isDynamicRiding { dynamicTick(location) }
 
         for poi in pois {
@@ -147,43 +158,102 @@ final class RideEngine {
     private func trigger(poi: POI, url: URL) {
         currentlyPlayingPOIId = poi.id
         currentNarrationTitle = poi.name
+        currentStory = ActiveStory(place: poi.name, coordinate: Coord(lat: poi.lat, lon: poi.lon))
         lastPlaybackTime = Date()
         historyStore.record(poiId: poi.id)
         DebugLog.shared.log("RideEngine: ▶ \(poi.name)")
         onNarrationChange?(poi.name)
+        emitPin(
+            coord: CLLocationCoordinate2D(latitude: poi.lat, longitude: poi.lon),
+            place: poi.name, fact: poi.facts.joined(separator: " "), song: nil
+        )
 
         audioController.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             self.currentlyPlayingPOIId = nil
             self.currentNarrationTitle = nil
+            self.currentStory = nil
             self.onNarrationChange?(nil)
-            DebugLog.shared.log("RideEngine: ▶ done")
+            // Burn the cached audio after one listen — next time (post-cooldown) the
+            // script regenerates with a different angle instead of replaying a rerun.
+            try? FileManager.default.removeItem(at: self.cache.fileURL(for: poi))
+            self.poiStates[poi.id] = .idle
+            DebugLog.shared.log("RideEngine: ▶ done — cache burned for \(poi.name)")
         }
         audioController.play(url: url, label: poi.name)
     }
 
     // MARK: - Dynamic ride (on-the-fly narration)
 
+    enum TravelMode: Sendable {
+        case walking, cycling, driving
+        var noun: String {
+            switch self { case .walking: "walk"; case .cycling: "ride"; case .driving: "drive" }
+        }
+        var verb: String {
+            switch self { case .walking: "walking"; case .cycling: "riding"; case .driving: "driving" }
+        }
+        var label: String {
+            switch self { case .walking: "Walking"; case .cycling: "Riding"; case .driving: "Driving" }
+        }
+    }
+
+    private(set) var travelMode: TravelMode = .cycling
+    private var smoothedSpeed: Double = 0  // m/s, EMA
+
     private(set) var isDynamicRiding = false
     private var welcomeInFlight = false
-    private var scoutTask: Task<Void, Never>?
-    private var scouted: (url: URL, place: String, target: CLLocation, readyAt: Date)?
+    private var genTask: Task<Void, Never>?
     private var mentionedPlaces: [String] = []
     private var dynamicPlayCount = 0
+    private var lastPlaybackLocation: CLLocation?
 
-    /// Min gap between dynamic narrations; scouting starts ~2 min before the gap closes.
+    /// Min gap between dynamic narrations.
     private var dynamicIntervalSec: TimeInterval {
         switch chattiness {
-        case .rare: 540
-        case .normal: 360
-        case .chatty: 210
+        case .rare: 360    // 6 min
+        case .normal: 240  // 4 min
+        case .chatty: 135  // ~2.25 min
         }
+    }
+
+    /// Distance the rider must cover since the last narration before another fires —
+    /// keeps the talk tied to new scenery, scaled to how fast they're moving.
+    private var minMoveMeters: Double {
+        switch travelMode {
+        case .walking: 130
+        case .cycling: 320
+        case .driving: 1100
+        }
+    }
+
+    /// Three-tier classification with hysteresis bands so it doesn't flap at boundaries.
+    private func updateMotion(_ location: CLLocation) {
+        let s = max(location.speed, 0)
+        smoothedSpeed = smoothedSpeed == 0 ? s : smoothedSpeed * 0.6 + s * 0.4
+
+        switch travelMode {
+        case .walking:
+            if smoothedSpeed > 9.0 { travelMode = .driving }
+            else if smoothedSpeed > 3.2 { travelMode = .cycling }
+        case .cycling:
+            if smoothedSpeed > 9.0 { travelMode = .driving }
+            else if smoothedSpeed < 1.8 { travelMode = .walking }
+        case .driving:
+            if smoothedSpeed < 1.8 { travelMode = .walking }
+            else if smoothedSpeed < 6.0 { travelMode = .cycling }
+        }
+    }
+
+    private func movedEnough(_ location: CLLocation) -> Bool {
+        guard let last = lastPlaybackLocation else { return true }
+        return location.distance(from: last) >= minMoveMeters
     }
 
     /// The first narration after the welcome comes fast so the ride doesn't feel dead;
     /// after that it settles into the chattiness cadence.
     private var pacingInterval: TimeInterval {
-        dynamicPlayCount == 0 ? 75 : dynamicIntervalSec
+        dynamicPlayCount == 0 ? 50 : dynamicIntervalSec
     }
 
     func startDynamicRide() {
@@ -191,24 +261,16 @@ final class RideEngine {
         isDynamicRiding = true
         mentionedPlaces = []
         dynamicPlayCount = 0
-        DebugLog.shared.log("RideEngine: dynamic ride on — welcoming")
+        lastPlaybackLocation = nil
+        DebugLog.shared.log("RideEngine: dynamic \(travelMode.noun) on — welcoming")
         playWelcome()
     }
 
     func stopDynamicRide() {
         isDynamicRiding = false
         welcomeInFlight = false
-        scoutTask?.cancel()
-        scoutTask = nil
-        discardScouted(reason: nil)
-    }
-
-    private func discardScouted(reason: String?) {
-        if let s = scouted {
-            try? FileManager.default.removeItem(at: s.url)
-            if let reason { DebugLog.shared.log("RideEngine: scout discarded — \(reason)") }
-        }
-        scouted = nil
+        genTask?.cancel()
+        genTask = nil
     }
 
     private var timeSinceLastPlayback: TimeInterval {
@@ -217,22 +279,14 @@ final class RideEngine {
     }
 
     private func dynamicTick(_ location: CLLocation) {
-        guard !welcomeInFlight else { return }
-
-        if let s = scouted {
-            if Date().timeIntervalSince(s.readyAt) > 360 {
-                discardScouted(reason: "stale, rider likely turned")
-            } else if location.distance(from: s.target) <= 250,
-                      currentlyPlayingPOIId == nil,
-                      timeSinceLastPlayback >= pacingInterval {
-                playScouted(s)
-            }
-        } else if scoutTask == nil,
-                  location.course >= 0,
-                  location.speed > 1.5,
-                  timeSinceLastPlayback >= pacingInterval - 120 {
-            kickScout(from: location)
-        }
+        guard !welcomeInFlight,
+              genTask == nil,
+              currentlyPlayingPOIId == nil,
+              smoothedSpeed > 0.6,                  // moving (catches a walk)
+              timeSinceLastPlayback >= pacingInterval,
+              movedEnough(location)                 // new scenery since last time
+        else { return }
+        generateRolling(at: location)
     }
 
     private func playWelcome() {
@@ -250,7 +304,7 @@ final class RideEngine {
                     }
                     DebugLog.shared.log("RideEngine: welcome — from \(place)")
                     let track = await self.fetchNowPlaying()
-                    let script = try await self.scriptClient.generateWelcome(place: place, nowPlaying: track)
+                    let script = try await self.scriptClient.generateWelcome(place: place, activity: self.travelMode.noun, nowPlaying: track)
                     DebugLog.shared.log("script ▸ \(script)")
                     let audio = try await self.ttsClient.synthesize(text: script)
 
@@ -265,13 +319,19 @@ final class RideEngine {
                     }
                     self.mentionedPlaces.append(place)
                     self.currentlyPlayingPOIId = "__welcome__"
-                    self.currentNarrationTitle = "Tonight's ride"
+                    self.currentNarrationTitle = "Today's \(self.travelMode.noun)"
+                    self.currentStory = ActiveStory(place: place, coordinate: location.map { Coord($0.coordinate) })
                     self.lastPlaybackTime = Date()
+                    self.lastPlaybackLocation = location
+                    if let loc = location {
+                        self.emitPin(coord: loc.coordinate, place: place, fact: Self.cleanFact(script), song: track)
+                    }
                     self.onNarrationChange?("Tonight's ride")
                     self.audioController.onPlaybackFinished = { [weak self] in
                         guard let self else { return }
                         self.currentlyPlayingPOIId = nil
                         self.currentNarrationTitle = nil
+                        self.currentStory = nil
                         self.onNarrationChange?(nil)
                         self.welcomeInFlight = false
                         try? FileManager.default.removeItem(at: url)
@@ -286,84 +346,140 @@ final class RideEngine {
         })
     }
 
-    private func kickScout(from location: CLLocation) {
-        let course = location.course
-        let aheadM = min(max(location.speed * 75, 250), 700)
-        let target = project(from: location, bearing: course, distance: aheadM)
-        let heading = cardinal(course)
-
-        scoutTask = Task { [weak self] in
+    /// Generate a present-tense note about where the rider is *now* and play it as soon
+    /// as it's ready (~8 s later). No projecting ahead — that caused stale "you're approaching
+    /// X" claims after the rider had already passed X.
+    private func generateRolling(at location: CLLocation) {
+        let heading = location.course >= 0 ? cardinal(location.course) : "along"
+        let mode = travelMode
+        genTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let here = await self.reverseGeocode(location)
-                let there = await self.reverseGeocode(target)
-                DebugLog.shared.log("RideEngine: scouting \(there) (\(Int(aheadM))m \(heading) of \(here))")
+                let area = await self.reverseGeocode(location)
+                DebugLog.shared.log("RideEngine: \(mode.verb) — \(area) (\(heading))")
 
                 let track = await self.fetchNowPlaying()
+                let prior = self.priorStoriesProvider?(location.coordinate).first
+                let covered = self.priorFactsProvider?(location.coordinate) ?? []
+                let unexplored = (self.dynamicPlayCount % 3 == 2) ? self.unexploredDirProvider?(location.coordinate) ?? nil : nil
                 let script = try await self.scriptClient.generateOnTheFly(
                     heading: heading,
-                    currentStreet: here,
-                    targetPlace: there,
+                    area: area,
+                    activity: mode.noun,
+                    motion: mode.verb,
                     alreadyMentioned: self.mentionedPlaces,
-                    nowPlaying: track
+                    previouslyCovered: covered,
+                    nowPlaying: track,
+                    priorVisit: prior,
+                    unexploredDir: unexplored
                 )
                 DebugLog.shared.log("script ▸ \(script)")
                 let audio = try await self.ttsClient.synthesize(text: script)
 
                 let url = FileManager.default.temporaryDirectory
-                    .appending(path: "ridecast-scout-\(UUID().uuidString).mp3")
+                    .appending(path: "ridecast-rolling-\(UUID().uuidString).mp3")
                 try audio.write(to: url, options: .atomic)
 
-                guard self.isDynamicRiding else {
+                guard self.isDynamicRiding, self.currentlyPlayingPOIId == nil else {
                     try? FileManager.default.removeItem(at: url)
-                    self.scoutTask = nil
+                    self.genTask = nil
                     return
                 }
-                self.scouted = (url, there, target, Date())
-                DebugLog.shared.log("RideEngine: scout ready — \(there), will narrate when close")
+                self.dynamicPlayCount += 1
+                self.mentionedPlaces.append(area)
+                self.currentlyPlayingPOIId = "__rolling__"
+                self.currentNarrationTitle = area
+                self.currentStory = ActiveStory(place: area, coordinate: Coord(location.coordinate))
+                self.lastPlaybackTime = Date()
+                self.lastPlaybackLocation = location
+                self.emitPin(coord: location.coordinate, place: area, fact: Self.cleanFact(script), song: track)
+                DebugLog.shared.log("RideEngine: ▶ \(area)")
+                self.onNarrationChange?(area)
+                self.audioController.onPlaybackFinished = { [weak self] in
+                    guard let self else { return }
+                    self.currentlyPlayingPOIId = nil
+                    self.currentNarrationTitle = nil
+                    self.currentStory = nil
+                    self.onNarrationChange?(nil)
+                    try? FileManager.default.removeItem(at: url)
+                    DebugLog.shared.log("RideEngine: ▶ done")
+                }
+                self.audioController.play(url: url, label: area)
             } catch {
-                DebugLog.shared.log("RideEngine: scout failed — \(error.localizedDescription)")
+                DebugLog.shared.log("RideEngine: rolling failed — \(error.localizedDescription)")
             }
-            self.scoutTask = nil
+            self.genTask = nil
         }
-    }
-
-    private func playScouted(_ s: (url: URL, place: String, target: CLLocation, readyAt: Date)) {
-        scouted = nil
-        dynamicPlayCount += 1
-        mentionedPlaces.append(s.place)
-        currentlyPlayingPOIId = "__scout__"
-        currentNarrationTitle = s.place
-        lastPlaybackTime = Date()
-        DebugLog.shared.log("RideEngine: ▶ scout — \(s.place)")
-        onNarrationChange?(s.place)
-
-        let url = s.url
-        audioController.onPlaybackFinished = { [weak self] in
-            guard let self else { return }
-            self.currentlyPlayingPOIId = nil
-            self.currentNarrationTitle = nil
-            self.onNarrationChange?(nil)
-            try? FileManager.default.removeItem(at: url)
-            DebugLog.shared.log("RideEngine: scout ▶ done")
-        }
-        audioController.play(url: url, label: s.place)
-    }
-
-    private func project(from loc: CLLocation, bearing: Double, distance: Double) -> CLLocation {
-        let rad = bearing * .pi / 180
-        let dLat = distance * cos(rad) / 111_320
-        let dLon = distance * sin(rad) / (111_320 * cos(loc.coordinate.latitude * .pi / 180))
-        return CLLocation(
-            latitude: loc.coordinate.latitude + dLat,
-            longitude: loc.coordinate.longitude + dLon
-        )
     }
 
     private func cardinal(_ degrees: Double) -> String {
         let dirs = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
         let idx = Int(((degrees + 22.5).truncatingRemainder(dividingBy: 360)) / 45)
         return dirs[max(0, min(7, idx))]
+    }
+
+    /// Strip ElevenLabs performance cues like [warmly] so the stored/displayed fact reads clean.
+    static func cleanFact(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\[[^\\]]+\\]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Night receipt (sign-off when the ride ends)
+
+    /// The night's numbers, captured at ride end before the journey is torn down.
+    struct RideSummary: Sendable {
+        let mode: String        // "walk" / "ride" / "drive"
+        let start: Date
+        let end: Date
+        let distanceM: Double
+        let places: [String]
+        let kcal: Int
+    }
+
+    /// One last narration after End — the ride read back as a memory, not a stat sheet.
+    func playSignOff(_ summary: RideSummary) {
+        if audioController.isPlaying { audioController.stop() }
+        currentlyPlayingPOIId = "__signoff__"
+        let noun = summary.mode
+        let distanceKm = String(format: "%.1f", summary.distanceM / 1000)
+        let minutes = max(1, Int(summary.end.timeIntervalSince(summary.start) / 60))
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let script = try await self.scriptClient.generateSignOff(
+                    activity: noun, distanceKm: distanceKm, minutes: minutes,
+                    places: summary.places, kcal: summary.kcal
+                )
+                DebugLog.shared.log("script ▸ \(script)")
+                let audio = try await self.ttsClient.synthesize(text: script)
+
+                let url = FileManager.default.temporaryDirectory
+                    .appending(path: "ridecast-signoff-\(UUID().uuidString).mp3")
+                try audio.write(to: url, options: .atomic)
+
+                // A new ride may have started while we were generating — stand down.
+                guard self.currentlyPlayingPOIId == "__signoff__" else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                self.currentNarrationTitle = "Tonight's \(noun)"
+                self.currentStory = ActiveStory(place: "Tonight's \(noun)", coordinate: nil)
+                self.audioController.onPlaybackFinished = { [weak self] in
+                    guard let self else { return }
+                    self.currentlyPlayingPOIId = nil
+                    self.currentNarrationTitle = nil
+                    self.currentStory = nil
+                    try? FileManager.default.removeItem(at: url)
+                    DebugLog.shared.log("RideEngine: sign-off ▶ done")
+                }
+                self.audioController.play(url: url, label: "Sign-off")
+            } catch {
+                DebugLog.shared.log("RideEngine: sign-off failed — \(error.localizedDescription)")
+                if self.currentlyPlayingPOIId == "__signoff__" { self.currentlyPlayingPOIId = nil }
+            }
+        }
     }
 
     // MARK: - Ad-hoc "narrate here" test
@@ -392,6 +508,22 @@ final class RideEngine {
 
     /// Set by AppState: returns "Track — Artist" if Spotify is playing, else nil.
     var nowPlayingProvider: (() async -> String?)?
+
+    /// Recording + map memory hooks (set by AppState → JourneyStore).
+    var onNarrationRecorded: ((FactPin) -> Void)?
+    var priorStoriesProvider: ((CLLocationCoordinate2D) -> [String])?
+    /// "Place: fact" snippets already told near a spot on past trips — fed to the
+    /// generator as a do-not-repeat list so a daily commute never hears a rerun.
+    var priorFactsProvider: ((CLLocationCoordinate2D) -> [String])?
+    var unexploredDirProvider: ((CLLocationCoordinate2D) -> String?)?
+
+    private func emitPin(coord: CLLocationCoordinate2D, place: String, fact: String, song: String?) {
+        let pin = FactPin(
+            lat: coord.latitude, lon: coord.longitude,
+            place: place, fact: fact, date: Date(), song: song, mode: travelMode.noun
+        )
+        onNarrationRecorded?(pin)
+    }
 
     private func fetchNowPlaying() async -> String? {
         let track = await nowPlayingProvider?() ?? nil
@@ -424,11 +556,13 @@ final class RideEngine {
 
                 currentlyPlayingPOIId = "__test__"
                 currentNarrationTitle = place
+                currentStory = ActiveStory(place: place, coordinate: Coord(location.coordinate))
                 onNarrationChange?(place)
                 audioController.onPlaybackFinished = { [weak self] in
                     guard let self else { return }
                     self.currentlyPlayingPOIId = nil
                     self.currentNarrationTitle = nil
+                    self.currentStory = nil
                     self.onNarrationChange?(nil)
                     self.isTestRunning = false
                     try? FileManager.default.removeItem(at: url)
@@ -470,12 +604,13 @@ final class RideEngine {
 
         poiStates[poi.id] = .prefetching
 
+        let repeatVisit = historyStore.lastPlayed(poiId: poi.id) != nil
         prefetchTasks[poi.id] = Task { [weak self] in
             guard let self else { return }
             let t0 = Date()
             do {
-                DebugLog.shared.log("RideEngine: generating script — \(poi.name)")
-                let script = try await scriptClient.generateScript(for: poi)
+                DebugLog.shared.log("RideEngine: generating script — \(poi.name)\(repeatVisit ? " (repeat visit — new angle)" : "")")
+                let script = try await scriptClient.generateScript(for: poi, repeatVisit: repeatVisit)
                 DebugLog.shared.log("RideEngine: script \(script.count) chars — synthesizing")
 
                 let audio = try await ttsClient.synthesize(text: script)

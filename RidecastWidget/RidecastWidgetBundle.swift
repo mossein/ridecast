@@ -5,5 +5,6 @@ import WidgetKit
 struct RidecastWidgetBundle: WidgetBundle {
     var body: some Widget {
         RideLiveActivity()
+        LastJourneyWidget()
     }
 }

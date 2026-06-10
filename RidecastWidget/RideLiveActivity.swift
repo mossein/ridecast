@@ -2,15 +2,16 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-// Warm sodium-streetlight amber — the colour of a Toronto side street at night.
-private let amber = Color(red: 1.0, green: 0.76, blue: 0.45)
+// Twilight violet — dusk bleeding into night. Must stay in sync with Theme.accent.
+private let amber = Color(red: 0.545, green: 0.486, blue: 0.965)     // #8B7CF6
+private let nightRaised = Color(red: 0.071, green: 0.078, blue: 0.122)  // = Theme.nightRaised
 
 struct RideLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RideActivityAttributes.self) { context in
             LockScreenView(state: context.state)
-                .activityBackgroundTint(Color(red: 0.10, green: 0.09, blue: 0.13))
-                .activitySystemActionForegroundColor(.white)
+                .activityBackgroundTint(nightRaised)
+                .activitySystemActionForegroundColor(amber)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -18,7 +19,7 @@ struct RideLiveActivity: Widget {
                         RippleGlyph(active: context.state.isPlaying)
                             .frame(width: 26, height: 26)
                         Text("Ridecast")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -38,10 +39,10 @@ struct RideLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(context.state.statusText)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(context.state.isPlaying ? amber : .primary)
                         Text(context.state.detailText)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,10 +85,10 @@ private struct LockScreenView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.statusText)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(state.isPlaying ? amber : .white)
                 Text(state.detailText)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13, design: .rounded))
                     .foregroundStyle(.white.opacity(0.55))
             }
 

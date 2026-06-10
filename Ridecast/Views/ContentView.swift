@@ -3,467 +3,375 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppState.self) private var appState
-    @State private var showDebug = false
-    @State private var pulse = false
-    @State private var mapCamera: MapCameraPosition = .userLocation(
+    @Namespace private var glassNamespace
+    @State private var camera: MapCameraPosition = .userLocation(
         fallback: .region(MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 43.6510, longitude: -79.3830),
-            span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)
+            center: CLLocationCoordinate2D(latitude: 43.6532, longitude: -79.3832),
+            span: MKCoordinateSpan(latitudeDelta: 0.06, longitudeDelta: 0.06)
         ))
     )
+    @State private var selectedPin: FactPin?
+    @State private var showJourneys = false
+    @State private var showSettings = false
+
+    private var story: RideEngine.ActiveStory? { appState.rideEngine?.currentStory }
 
     var body: some View {
-        ZStack {
-            background
-            rippleField
-            mainColumn
-            debugCorner
+        ZStack(alignment: .bottom) {
+            map
+            bottomGlow
+            topBar
+            bottomStack
         }
-        .preferredColorScheme(.dark)
-        .onAppear { pulse = true }
-        .sheet(isPresented: $showDebug) { DebugSheet() }
+        .fontDesign(.rounded)
+        .sheet(item: $selectedPin) { PinCard(pin: $0) }
+        .sheet(isPresented: $showJourneys) { JourneysView() }
+        .sheet(isPresented: $showSettings) { SettingsView() }
+        // The city tells you where you are — when it does, lean the map toward the place.
+        .onChange(of: story?.id) { recenterForStory() }
+        // Haptics: ride toggle, story arrival, pin selection.
+        .sensoryFeedback(trigger: appState.isRiding) { _, riding in
+            riding ? .impact(weight: .heavy) : .success
+        }
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.9), trigger: story?.id)
+        .sensoryFeedback(.selection, trigger: selectedPin?.id)
     }
 
-    // MARK: - Background (ambient map, tinted by hour)
+    // MARK: - Map (the living city, after dark)
 
-    private var background: some View {
-        ZStack {
-            Map(position: $mapCamera) {
-                UserAnnotation()
-                ForEach(appState.pois) { poi in
-                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: poi.lat, longitude: poi.lon)) {
-                        Circle()
-                            .fill(Color.teal.opacity(0.85))
-                            .frame(width: 7, height: 7)
-                    }
+    private var map: some View {
+        Map(position: $camera) {
+            UserAnnotation()
+
+            // Explored trails — past dim embers, the live one bright sodium.
+            ForEach(Array(appState.journeys.allTrails.enumerated()), id: \.offset) { _, trail in
+                MapPolyline(coordinates: trail.map(\.coordinate))
+                    .stroke(Theme.ember, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+            }
+            if let live = appState.journeys.current?.trail, live.count > 1 {
+                MapPolyline(coordinates: live.map(\.coordinate))
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+            }
+
+            // Collected stories — each a streetlight.
+            ForEach(appState.journeys.allPins) { pin in
+                Annotation("", coordinate: pin.coordinate) {
+                    PinDot(highlighted: selectedPin?.id == pin.id)
+                        .onTapGesture { selectedPin = pin }
                 }
             }
-            .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false))
-            .mapControlVisibility(.hidden)
-            .allowsHitTesting(false)
 
-            LinearGradient(colors: hourTint, startPoint: .top, endPoint: .bottom)
-                .opacity(0.82)
-
-            Circle()
-                .fill(Color.teal.opacity(0.15))
-                .frame(width: 360, height: 360)
-                .blur(radius: 90)
+            // The place being narrated right now — a live beacon while the voice speaks.
+            if let story, let c = story.coordinate {
+                Annotation("", coordinate: c.coordinate) {
+                    ActiveStoryBeacon()
+                }
+            }
         }
+        .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false))
+        .mapControlVisibility(.hidden)
+        // Darken the top/bottom edges so the floating glass has deep contrast to refract.
+        .overlay(
+            LinearGradient(
+                stops: [
+                    .init(color: Theme.night.opacity(0.55), location: 0),
+                    .init(color: .clear, location: 0.18),
+                    .init(color: .clear, location: 0.72),
+                    .init(color: Theme.night.opacity(0.65), location: 1)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        )
         .ignoresSafeArea()
     }
 
-    /// Calming overlay palette that shifts with the time of day.
-    private var hourTint: [Color] {
-        switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<8:   // dawn — indigo lifting into warm rose
-            [Color(red: 0.10, green: 0.09, blue: 0.20),
-             Color(red: 0.24, green: 0.14, blue: 0.25),
-             Color(red: 0.42, green: 0.24, blue: 0.21)]
-        case 8..<17:  // day — soft slate blues
-            [Color(red: 0.10, green: 0.16, blue: 0.28),
-             Color(red: 0.12, green: 0.22, blue: 0.33),
-             Color(red: 0.14, green: 0.29, blue: 0.34)]
-        case 17..<21: // dusk — violet into ember
-            [Color(red: 0.11, green: 0.08, blue: 0.22),
-             Color(red: 0.26, green: 0.13, blue: 0.24),
-             Color(red: 0.36, green: 0.19, blue: 0.16)]
-        default:      // night — deep midnight into teal
-            [Color(red: 0.05, green: 0.06, blue: 0.15),
-             Color(red: 0.08, green: 0.12, blue: 0.24),
-             Color(red: 0.09, green: 0.20, blue: 0.24)]
+    /// A soft violet city-glow rising from the bottom — gives the floating glass real,
+    /// varied colour to refract (glass over a flat fill reads as a dead tinted rectangle).
+    private var bottomGlow: some View {
+        VStack {
+            Spacer()
+            RadialGradient(
+                colors: [Theme.accent.opacity(0.22), Theme.accentDeep.opacity(0.10), .clear],
+                center: .center, startRadius: 0, endRadius: 260
+            )
+            .frame(height: 360)
+            .blur(radius: 50)
         }
-    }
-
-    // MARK: - Breathing ripples (echoes the app mark; active while riding)
-
-    private var rippleField: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { i in
-                Circle()
-                    .stroke(Color.teal.opacity(0.30), lineWidth: 2)
-                    .frame(width: 190, height: 190)
-                    .scaleEffect(pulse ? 2.3 : 0.7)
-                    .opacity(pulse ? 0 : 0.55)
-                    .animation(
-                        .easeOut(duration: 4).repeatForever(autoreverses: false)
-                            .delay(Double(i) * 1.3),
-                        value: pulse
-                    )
-            }
-        }
-        .opacity(appState.isRiding ? 1 : 0)
-        .animation(.easeInOut(duration: 0.6), value: appState.isRiding)
         .allowsHitTesting(false)
+        .ignoresSafeArea()
     }
 
-    // MARK: - Main column
+    // MARK: - Top bar (glass cluster)
 
-    private var mainColumn: some View {
-        VStack(spacing: 0) {
+    private var topBar: some View {
+        VStack {
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "circle.circle")
+                            .foregroundStyle(Theme.accent)
+                        Text("\(appState.journeys.litCount)")
+                            .font(.subheadline.weight(.semibold))
+                            .contentTransition(.numericText())
+                        Text("blocks")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+
+                    Spacer()
+
+                    roundButton("book.closed") { showJourneys = true }
+                    roundButton("slider.horizontal.3") { showSettings = true }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             Spacer()
-
-            rideButton
-
-            Text(statusLine)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.7))
-                .multilineTextAlignment(.center)
-                .padding(.top, 26)
-                .padding(.horizontal, 40)
-
-            nowPlayingPill
-                .padding(.top, 14)
-                .animation(.spring(duration: 0.35), value: narrationTitle)
-
-            testButton
-                .padding(.top, 18)
-
-            Spacer()
-
-            chattinessPicker
-                .padding(.horizontal, 36)
-                .padding(.bottom, 40)
         }
     }
 
-    // MARK: - Ride Button
+    private func roundButton(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.glass)
+    }
 
-    private var rideButton: some View {
+    // MARK: - Bottom control layer (story bloom + control panel, one glass container)
+
+    private var bottomStack: some View {
+        GlassEffectContainer(spacing: 16) {
+            VStack(spacing: 12) {
+                if let story {
+                    StoryBloomCard(story: story)
+                        .glassEffect(.regular.tint(Theme.glassTintAccent), in: .rect(cornerRadius: 22))
+                        .glassEffectID("story", in: glassNamespace)
+                        .transition(.scale(0.86, anchor: .bottom).combined(with: .opacity))
+                }
+
+                controlPanel
+                    .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.panel))
+                    .glassEffectID("panel", in: glassNamespace)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+        }
+        .animation(.spring(.bouncy(duration: 0.55)), value: story?.id)
+        .animation(.smooth(duration: 0.45), value: appState.isRiding)
+    }
+
+    private var controlPanel: some View {
+        VStack(spacing: 14) {
+            if appState.isRiding {
+                ridingHeader
+            } else {
+                Text("Ride, walk, or drive — the city tells you where you are.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            startStopButton
+            chattiness
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var ridingHeader: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Theme.accent).frame(width: 8, height: 8)
+                .shadow(color: Theme.accentGlow, radius: 5)
+            Text(appState.rideEngine?.travelMode.label ?? "Moving")
+                .font(.headline)
+                .foregroundStyle(Theme.textPrimary)
+            Text("· listening")
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+            Spacer()
+        }
+    }
+
+    private var startStopButton: some View {
         Button {
             if appState.isRiding { appState.stopRide() } else { appState.startRide() }
         } label: {
-            VStack(spacing: 10) {
-                Image(systemName: appState.isRiding ? "stop.fill" : "bicycle")
-                    .font(.system(size: 42, weight: .medium))
-                Text(appState.isRiding ? "End" : "Ride")
-                    .font(.title3.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(width: 176, height: 176)
-        }
-        .glassEffect(
-            appState.isRiding ? .regular.tint(.pink.opacity(0.45)) : .regular.tint(.teal.opacity(0.5)),
-            in: .circle
-        )
-        .animation(.spring(duration: 0.3), value: appState.isRiding)
-    }
-
-    private var statusLine: String {
-        if !appState.isRiding { return "Narrations play on their own while you ride" }
-        switch appState.locationEngine.authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse:
-            return "Riding — listening for places"
-        case .denied, .restricted:
-            return "Location denied — enable it in Settings"
-        default:
-            return "Waiting for location permission…"
-        }
-    }
-
-    // MARK: - Now Playing
-
-    private var narrationTitle: String? {
-        appState.rideEngine?.currentNarrationTitle
-    }
-
-    @ViewBuilder
-    private var nowPlayingPill: some View {
-        if let title = narrationTitle {
-            HStack(spacing: 8) {
-                Image(systemName: "waveform")
-                    .symbolEffect(.variableColor.iterative)
-                Text(title)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .glassEffect(.regular.tint(.teal.opacity(0.55)), in: .capsule)
-        }
-    }
-
-    // MARK: - Test Button
-
-    @ViewBuilder
-    private var testButton: some View {
-        let running = appState.rideEngine?.isTestRunning ?? false
-        Button {
-            appState.narrateSurroundings()
-        } label: {
-            HStack(spacing: 7) {
-                if running {
-                    ProgressView().controlSize(.small).tint(.white)
-                } else {
-                    Image(systemName: "sparkles")
+            Label(appState.isRiding ? "End" : "Start",
+                  systemImage: appState.isRiding ? "stop.fill" : "dot.radiowaves.left.and.right")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(appState.isRiding ? Theme.textPrimary : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background {
+                    if appState.isRiding {
+                        Capsule().fill(Theme.nightHigh)
+                            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                    } else {
+                        BreathingCapsule()
+                    }
                 }
-                Text(running ? "Listening to the night…" : "Narrate my surroundings")
-                    .font(.subheadline.weight(.medium))
-            }
-            .foregroundStyle(.white.opacity(0.9))
-            .padding(.horizontal, 18)
-            .padding(.vertical, 11)
         }
-        .glassEffect(.regular, in: .capsule)
-        .disabled(running)
     }
 
-    // MARK: - Chattiness
-
-    private var chattinessPicker: some View {
-        Picker(
-            "Chattiness",
-            selection: Binding(
-                get: { appState.chattiness },
-                set: { appState.chattiness = $0 }
-            )
-        ) {
-            ForEach(Chattiness.allCases) { c in
-                Text(c.label).tag(c)
-            }
+    private var chattiness: some View {
+        Picker("Chattiness", selection: Binding(
+            get: { appState.chattiness },
+            set: { appState.chattiness = $0 }
+        )) {
+            ForEach(Chattiness.allCases) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented)
     }
 
-    // MARK: - Debug corner
+    // MARK: - Map choreography
 
-    private var debugCorner: some View {
-        VStack {
-            HStack {
-                Spacer()
-                Button {
-                    showDebug = true
-                } label: {
-                    Image(systemName: "wrench.adjustable")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.5))
-                        .padding(10)
-                }
-                .glassEffect(.regular, in: .circle)
-                .padding(.trailing, 20)
-                .padding(.top, 8)
+    private func recenterForStory() {
+        if let c = story?.coordinate {
+            withAnimation(.smooth(duration: 1.6)) {
+                camera = .region(MKCoordinateRegion(
+                    center: c.coordinate,
+                    span: MKCoordinateSpan(latitudeDelta: 0.008, longitudeDelta: 0.008)
+                ))
             }
-            Spacer()
+        } else if appState.isRiding {
+            // Story ended — drift back to following the rider.
+            withAnimation(.smooth(duration: 1.6)) {
+                camera = .userLocation(fallback: camera)
+            }
         }
     }
 }
 
-// MARK: - Debug Sheet
+// MARK: - Breathing Start button
 
-private struct DebugSheet: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
-
+/// A living indigo→violet capsule that slowly breathes — a soft sheen drifts across
+/// while the glow swells and fades, like the button is inhaling. Drives the idle CTA.
+private struct BreathingCapsule: View {
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 10) {
-                    voicePicker
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let phase = (sin(t * 0.9) + 1) / 2          // 0…1, ~7s full breath
+            let drift = CGFloat((sin(t * 0.6)))         // -1…1 sheen travel
 
-                    ForEach(appState.pois) { poi in
-                        POIDebugRow(
-                            poi: poi,
-                            distanceM: appState.poiDistances[poi.id],
-                            prefetchState: appState.rideEngine?.poiStates[poi.id],
-                            isPlaying: appState.rideEngine?.currentlyPlayingPOIId == poi.id,
-                            onForcePrefetch: { appState.forcePrefetch(poi) },
-                            onForcePlay: { appState.forcePlay(poi) },
-                            onReset: { appState.resetPOI(poi) }
+            Capsule()
+                .fill(Theme.accentGradient)
+                .overlay {
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [.clear, Theme.accentBright.opacity(0.55), .clear],
+                            startPoint: .leading, endPoint: .trailing
                         )
-                    }
-
-                    console
-                        .padding(.top, 8)
+                    )
+                    .scaleEffect(x: 0.5, y: 1, anchor: .center)
+                    .offset(x: drift * 120)
+                    .blur(radius: 8)
+                    .blendMode(.screen)
+                    .mask(Capsule())
                 }
-                .padding(.horizontal)
-                .padding(.top, 8)
-            }
-            .navigationTitle("Debug")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
+                .shadow(color: Theme.accentGlow.opacity(0.45 + 0.4 * phase),
+                        radius: 10 + 14 * phase, y: 2)
+                .scaleEffect(0.992 + 0.008 * phase)
         }
-        .preferredColorScheme(.dark)
-    }
-
-    private var voicePicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Voice")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ForEach(appState.voiceOptions) { option in
-                let selected = appState.selectedVoiceID == option.id
-                let previewing = appState.previewingVoiceID == option.id
-                HStack(spacing: 10) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? .green : .secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(option.name).font(.subheadline.weight(.medium))
-                        Text(option.blurb).font(.caption2).foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Button {
-                        appState.previewVoice(option)
-                    } label: {
-                        Image(systemName: previewing ? "speaker.wave.2.fill" : "play.circle")
-                            .font(.body)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(previewing ? .blue : .secondary)
-                    .disabled(appState.previewingVoiceID != nil)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { appState.selectVoice(option.id) }
-                .padding(.vertical, 4)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
-    }
-
-    private var console: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Console (\(DebugLog.shared.entries.count))")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(DebugLog.shared.entries) { entry in
-                            Text(entry.formattedLine)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .id(entry.id)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6)
-                }
-                .frame(height: 240)
-                .onChange(of: DebugLog.shared.entries.count) {
-                    if let last = DebugLog.shared.entries.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
     }
 }
 
-// MARK: - POI Debug Row
+// MARK: - Active story beacon (the place the voice is talking about, right now)
 
-private struct POIDebugRow: View {
-    let poi: POI
-    let distanceM: Double?
-    let prefetchState: RideEngine.POIPrefetchState?
-    let isPlaying: Bool
-    let onForcePrefetch: () -> Void
-    let onForcePlay: () -> Void
-    let onReset: () -> Void
+private struct ActiveStoryBeacon: View {
+    @State private var pulsing = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(poi.name)
-                            .font(.subheadline.weight(.medium))
-                        if isPlaying {
-                            Image(systemName: "waveform")
-                                .font(.caption2)
-                                .foregroundStyle(.blue)
-                                .symbolEffect(.variableColor.iterative)
-                        }
-                    }
-                    HStack(spacing: 4) {
-                        priorityBadge
-                        Text("\(poi.facts.count) facts")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Spacer()
-                Text(distanceText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        ZStack {
+            // Expanding ping, like the narration radiating from the place.
+            Circle()
+                .stroke(Theme.accent.opacity(pulsing ? 0 : 0.7), lineWidth: 2)
+                .frame(width: 46, height: 46)
+                .scaleEffect(pulsing ? 1.7 : 0.5)
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 22, height: 22)
+                .shadow(color: Theme.accentGlow, radius: 9)
+            Image(systemName: "waveform")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.5).repeatForever(autoreverses: false)) {
+                pulsing = true
             }
+        }
+        .transition(.scale.combined(with: .opacity))
+    }
+}
+
+// MARK: - Pin dot (a story, glowing like a streetlight)
+
+private struct PinDot: View {
+    let highlighted: Bool
+    var body: some View {
+        ZStack {
+            Circle().fill(Theme.night)
+                .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
+                .frame(width: highlighted ? 22 : 16, height: highlighted ? 22 : 16)
+            Circle().fill(Theme.accent).frame(width: highlighted ? 14 : 10, height: highlighted ? 14 : 10)
+        }
+        .shadow(color: Theme.accentGlow, radius: highlighted ? 6 : 3)
+        .animation(.spring(duration: 0.3), value: highlighted)
+    }
+}
+
+// MARK: - Pin card (a collected story) — solid dark sheet, not glass
+
+private struct PinCard: View {
+    let pin: FactPin
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Capsule().fill(Theme.nightHigh).frame(width: 40, height: 5).frame(maxWidth: .infinity)
 
             HStack(spacing: 8) {
-                prefetchStateView
-                Spacer()
-                debugButtons
+                Image(systemName: modeIcon).foregroundStyle(Theme.accent)
+                Text(pin.place).font(.title3.weight(.semibold)).foregroundStyle(Theme.textPrimary)
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassEffect(isPlaying ? .regular.tint(.blue) : .regular, in: .rect(cornerRadius: 14))
-    }
 
-    @ViewBuilder
-    private var prefetchStateView: some View {
-        if case .prefetching = prefetchState {
-            Label("fetching…", systemImage: "arrow.clockwise")
-                .font(.caption2).foregroundStyle(.blue)
-        } else if case .ready = prefetchState {
-            Label("cached", systemImage: "checkmark.circle.fill")
-                .font(.caption2).foregroundStyle(.green)
-        } else if case .failed(let msg) = prefetchState {
-            Label("failed", systemImage: "xmark.circle")
-                .font(.caption2).foregroundStyle(.red)
-                .help(msg)
-        } else {
-            Label("idle", systemImage: "circle")
-                .font(.caption2).foregroundStyle(.tertiary)
-        }
-    }
+            Text(pin.fact)
+                .font(.body)
+                .foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
-    @ViewBuilder
-    private var debugButtons: some View {
-        if case .ready = prefetchState {
-            if !isPlaying {
-                HStack(spacing: 6) {
-                    Button { onForcePlay() } label: {
-                        Image(systemName: "play.fill")
-                    }
-                    .font(.caption2)
-                    .glassEffect(.regular.tint(.blue), in: .capsule)
-
-                    Button("Reset") { onReset() }
-                        .font(.caption2)
-                        .glassEffect(.regular.tint(.orange), in: .capsule)
+            HStack(spacing: 14) {
+                Label(pin.date.formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
+                if let song = pin.song {
+                    Label(song, systemImage: "music.note").lineLimit(1)
                 }
             }
-        } else if case .prefetching = prefetchState {
-            EmptyView()
-        } else {
-            Button("Prefetch") { onForcePrefetch() }
-                .font(.caption2)
-                .glassEffect(.regular, in: .capsule)
+            .font(.caption)
+            .foregroundStyle(Theme.textTertiary)
+
+            Spacer()
         }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fontDesign(.rounded)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.hidden)
+        .presentationBackground(Theme.nightRaised)
     }
 
-    private var distanceText: String {
-        guard let d = distanceM else { return "— m" }
-        return d < 1000 ? "\(Int(d.rounded())) m" : String(format: "%.1f km", d / 1000)
-    }
-
-    private var priorityBadge: some View {
-        let (label, color): (String, Color) = switch poi.effectivePriority {
-        case 1: ("P1", .orange)
-        case 3: ("P3", .gray)
-        default: ("P2", .blue)
+    private var modeIcon: String {
+        switch pin.mode {
+        case "walk": "figure.walk"
+        case "drive": "car.fill"
+        default: "bicycle"
         }
-        return Text(label)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
     }
 }

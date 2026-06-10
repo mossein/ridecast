@@ -9,6 +9,7 @@ struct RidecastApp: App {
         WindowGroup {
             ContentView()
                 .environment(appState)
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -22,8 +23,21 @@ final class AppState {
     var locationEngine = LocationEngine()
     var rideEngine: RideEngine?
     private let liveActivity = LiveActivityController()
-    private let tts: ElevenLabsClient
+    private let tts: HumeClient
     private let previewAudio = AudioSessionController()
+    private let health = HealthStore()
+
+    /// Mirror walks/rides into Apple Health as workouts (route attached).
+    var healthSync: Bool = UserDefaults.standard.bool(forKey: "ridecast.healthSync") {
+        didSet {
+            UserDefaults.standard.set(healthSync, forKey: "ridecast.healthSync")
+            if healthSync { Task { await health.requestAuthorization() } }
+        }
+    }
+
+    /// Timestamped route points for the current ride (HealthKit needs real CLLocations;
+    /// the persisted trail stores bare coordinates). Throttled like the trail.
+    private var rideLocations: [CLLocation] = []
     var previewingVoiceID: String?
 
     // Forwarded to rideEngine for Picker binding
@@ -40,58 +54,73 @@ final class AppState {
         let blurb: String
     }
 
+    // Hume Octave Voice Library presets (id = the name passed to the API).
     let voiceOptions: [VoiceOption] = [
-        .init(id: "EXAVITQu4vr4xnSDxMaL", name: "Sarah", blurb: "Calm, reassuring (default)"),
-        .init(id: "JBFqnCBsd6RMkjVDRZzb", name: "George", blurb: "Warm British storyteller"),
-        .init(id: "IKne3meq5aSn9XLyUdCD", name: "Charlie", blurb: "Casual, conversational buddy"),
-        .init(id: "XrExE9yKIg1WjnnlVkGX", name: "Matilda", blurb: "Warm, friendly"),
-        .init(id: "N2lVS1w4EtoT3dr4eOWO", name: "Callum", blurb: "Gravelly, characterful"),
-        .init(id: "pFZP5JQG7iQjIQuC4Bku", name: "Lily", blurb: "Soft British, narration")
+        .init(id: "Campfire Narrator", name: "Campfire", blurb: "Warm, intimate storyteller (default)"),
+        .init(id: "Articulate ASMR British Narrator", name: "Hush", blurb: "Soft, soothing British"),
+        .init(id: "Nature Documentary Narrator", name: "Wander", blurb: "Calm, observational"),
+        .init(id: "Literature Professor", name: "Professor", blurb: "Thoughtful, literary"),
+        .init(id: "Booming British Narrator", name: "Cinema", blurb: "Rich, cinematic British"),
+        .init(id: "Relaxing ASMR Woman", name: "Lull", blurb: "Gentle, calming")
     ]
 
     var selectedVoiceID: String {
-        UserDefaults.standard.string(forKey: ElevenLabsClient.voiceDefaultsKey) ?? Secrets.voiceID
+        UserDefaults.standard.string(forKey: HumeClient.voiceDefaultsKey) ?? Secrets.humeVoice
     }
 
     func selectVoice(_ id: String) {
-        UserDefaults.standard.set(id, forKey: ElevenLabsClient.voiceDefaultsKey)
+        UserDefaults.standard.set(id, forKey: HumeClient.voiceDefaultsKey)
         DebugLog.shared.log("Voice → \(voiceOptions.first { $0.id == id }?.name ?? id)")
     }
 
     private static let voiceSample =
-        "Rolling east on Bloor, the old Honest Ed's lot on your right. For sixty years its lights were the loudest thing in the city."
+        "Eastbound on Bloor — the streetlights know you're out tonight."
 
+    private var previewTask: Task<Void, Never>?
+
+    /// Tap to preview; tap the playing one to stop; tap another to switch mid-play.
+    /// Samples are cached per voice, so replays are instant and cost nothing.
     func previewVoice(_ option: VoiceOption) {
-        guard previewingVoiceID == nil else { return }
+        if previewingVoiceID == option.id {
+            previewTask?.cancel()
+            previewAudio.stop()
+            previewingVoiceID = nil
+            return
+        }
+        previewTask?.cancel()
+        if previewAudio.isPlaying { previewAudio.stop() }
         previewingVoiceID = option.id
         DebugLog.shared.log("Voice preview — \(option.name)")
-        Task {
+        previewTask = Task {
             do {
-                let data = try await tts.synthesize(text: Self.voiceSample, voiceID: option.id)
+                // Bump the version suffix if voiceSample text changes.
                 let url = FileManager.default.temporaryDirectory
-                    .appending(path: "voice-preview-\(option.id).mp3")
-                try data.write(to: url, options: .atomic)
+                    .appending(path: "voice-preview-v2-\(option.id).mp3")
+                if !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+                    let data = try await tts.synthesize(text: Self.voiceSample, voiceID: option.id)
+                    try data.write(to: url, options: .atomic)
+                }
+                guard !Task.isCancelled, previewingVoiceID == option.id else { return }
                 previewAudio.onPlaybackFinished = { [weak self] in
-                    self?.previewingVoiceID = nil
-                    try? FileManager.default.removeItem(at: url)
+                    if self?.previewingVoiceID == option.id { self?.previewingVoiceID = nil }
                 }
                 previewAudio.play(url: url, label: "preview \(option.name)")
             } catch {
                 DebugLog.shared.log("Voice preview failed — \(error.localizedDescription)")
-                previewingVoiceID = nil
+                if previewingVoiceID == option.id { previewingVoiceID = nil }
             }
         }
     }
 
     init() {
         let anthropic = GrokClient(apiKey: Secrets.xaiKey)
-        let elevenlabs = ElevenLabsClient(apiKey: Secrets.elevenLabsKey, voiceID: Secrets.voiceID)
-        tts = elevenlabs
+        let hume = HumeClient(apiKey: Secrets.humeKey, voice: Secrets.humeVoice)
+        tts = hume
         loadPOIs()
         let engine = RideEngine(
             pois: pois,
             scriptClient: anthropic,
-            ttsClient: elevenlabs,
+            ttsClient: hume,
             audioController: AudioSessionController(),
             historyStore: PlaybackHistoryStore()
         )
@@ -100,6 +129,11 @@ final class AppState {
         locationEngine.onLocationUpdate = { [weak self] location in
             self?.updateDistances(from: location)
             self?.rideEngine?.handleLocation(location)
+            self?.updateAreaIfNeeded(location)
+            if self?.isRiding == true {
+                self?.journeys.addTrailPoint(location.coordinate)
+                self?.recordRouteLocation(location)
+            }
         }
         locationEngine.onHeadingUpdate = { [weak self] degrees in
             self?.pushHeadingIfNeeded(degrees)
@@ -122,17 +156,44 @@ final class AppState {
         engine.onNarrationChange = { [weak self] title in
             guard let self else { return }
             if let title {
-                self.liveActivity.update(statusText: title, detailText: "now playing", isPlaying: true)
+                self.liveActivity.update(statusText: title, detailText: "Tonight's story", isPlaying: true)
             } else {
-                self.liveActivity.update(statusText: "Listening for places", detailText: "Toronto night ride", isPlaying: false)
+                // Between stories: show where you actually are, not filler copy.
+                let mode = self.rideEngine?.travelMode.noun ?? "ride"
+                self.liveActivity.update(
+                    statusText: self.currentArea ?? "Listening for places",
+                    detailText: self.currentArea != nil ? "On your \(mode)" : "Finding your bearings",
+                    isPlaying: false
+                )
             }
         }
+        engine.onNarrationRecorded = { [weak self] pin in
+            self?.journeys.addPin(pin)
+        }
+        engine.priorStoriesProvider = { [weak self] coord in
+            self?.journeys.priorStories(near: coord).map(\.place) ?? []
+        }
+        engine.priorFactsProvider = { [weak self] coord in
+            guard let self else { return [] }
+            // Wider net than the warm-callback radius: anything told nearby on past
+            // trips becomes a do-not-repeat line for the generator.
+            return self.journeys.priorStories(near: coord, within: 300)
+                .suffix(6)
+                .map { "\($0.place): \(String($0.fact.prefix(110)))" }
+        }
+        engine.unexploredDirProvider = { [weak self] coord in
+            self?.journeys.unexploredDirection(from: coord)
+        }
     }
+
+    let journeys = JourneyStore()
 
     func narrateSurroundings() { rideEngine?.narrateSurroundings() }
 
     func startRide() {
         isRiding = true
+        rideLocations = []
+        journeys.startJourney(mode: rideEngine?.travelMode.noun ?? "ride")
         liveActivity.start()
         DebugLog.shared.log("AppState: ride started")
         switch locationEngine.authorizationStatus {
@@ -150,12 +211,49 @@ final class AppState {
     }
 
     func stopRide() {
+        // Capture the night's numbers before teardown clears them.
+        let summary = currentRideSummary()
         isRiding = false
         locationEngine.stop()
         rideEngine?.stopDynamicRide()
+        journeys.endJourney()
         liveActivity.end()
         poiDistances = [:]
+        currentArea = nil
         DebugLog.shared.log("AppState: ride stopped")
+
+        if let summary {
+            if healthSync {
+                let route = rideLocations
+                Task { [health] in
+                    await health.saveWorkout(
+                        modeNoun: summary.mode, start: summary.start, end: summary.end,
+                        distanceM: summary.distanceM, locations: route
+                    )
+                }
+            }
+            rideEngine?.playSignOff(summary)
+        }
+        rideLocations = []
+    }
+
+    /// The ride's numbers, read off the in-progress journey. Nil if the outing was
+    /// too short to be worth a receipt or a workout entry.
+    private func currentRideSummary() -> RideEngine.RideSummary? {
+        guard let j = journeys.current else { return nil }
+        let end = Date()
+        let duration = end.timeIntervalSince(j.start)
+        guard duration > 120, j.distanceM > 200 || !j.pins.isEmpty else { return nil }
+        let kcal = HealthStore.estimatedKcal(modeNoun: j.mode, distanceM: j.distanceM, duration: duration)
+        return .init(
+            mode: j.mode, start: j.start, end: end, distanceM: j.distanceM,
+            places: j.pins.map(\.place), kcal: Int(kcal)
+        )
+    }
+
+    private func recordRouteLocation(_ location: CLLocation) {
+        if let last = rideLocations.last, location.distance(from: last) < 10 { return }
+        rideLocations.append(location)
     }
 
     // MARK: - Live Activity compass
@@ -171,6 +269,43 @@ final class AppState {
         lastHeadingPush = now
         lastHeadingValue = degrees
         liveActivity.updateHeading(degrees)
+    }
+
+    // MARK: - Live Activity area (current street, shown between stories)
+
+    private let areaGeocoder = CLGeocoder()
+    private var lastAreaGeocode = Date.distantPast
+    private var lastAreaLocation: CLLocation?
+    private(set) var currentArea: String?
+
+    /// Reverse-geocode the rider's street, throttled (every ~25s or 150m), so the
+    /// Live Activity can show where they are instead of marketing filler.
+    private func updateAreaIfNeeded(_ location: CLLocation) {
+        guard isRiding, !areaGeocoder.isGeocoding else { return }
+        let movedFar = lastAreaLocation.map { location.distance(from: $0) > 150 } ?? true
+        guard Date().timeIntervalSince(lastAreaGeocode) > 25 || movedFar else { return }
+        lastAreaGeocode = Date()
+        lastAreaLocation = location
+        areaGeocoder.reverseGeocodeLocation(location) { marks, _ in
+            let pm = marks?.first
+            let street = pm?.thoroughfare
+            let hood = pm?.subLocality ?? pm?.locality
+            guard let area = [street, hood].compactMap({ $0 }).first else { return }
+            Task { @MainActor [weak self] in
+                self?.currentArea = area
+                self?.refreshIdleLiveActivity()
+            }
+        }
+    }
+
+    /// Push the current street to the Live Activity, but only while no story is playing.
+    private func refreshIdleLiveActivity() {
+        guard isRiding, rideEngine?.currentNarrationTitle == nil, let area = currentArea else { return }
+        liveActivity.update(
+            statusText: area,
+            detailText: "On your \(rideEngine?.travelMode.noun ?? "ride")",
+            isPlaying: false
+        )
     }
 
     func forcePrefetch(_ poi: POI) { rideEngine?.forcePrefetch(poi) }

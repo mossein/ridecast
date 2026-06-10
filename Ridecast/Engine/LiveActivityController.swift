@@ -6,7 +6,7 @@ final class LiveActivityController {
     private var activity: Activity<RideActivityAttributes>?
     private var state = RideActivityAttributes.ContentState(
         statusText: "Listening for places",
-        detailText: "Toronto night ride",
+        detailText: "Toronto, after dark",
         isPlaying: false,
         headingDegrees: nil
     )
@@ -20,7 +20,7 @@ final class LiveActivityController {
 
         state = .init(
             statusText: "Listening for places",
-            detailText: "Toronto night ride",
+            detailText: "Toronto, after dark",
             isPlaying: false,
             headingDegrees: nil
         )

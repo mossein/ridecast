@@ -16,8 +16,13 @@
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>UIUserInterfaceStyle</key>
+    <string>Dark</string>
     <key>UILaunchScreen</key>
-    <dict/>
+    <dict>
+        <key>UIColorName</key>
+        <string>LaunchBackground</string>
+    </dict>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>UISupportedInterfaceOrientations</key>
@@ -33,5 +38,9 @@
     <string>Ridecast uses your location in the background to detect when you approach points of interest during a ride and play narrations.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Ridecast uses your location to detect when you approach points of interest and play narrations.</string>
+    <key>NSHealthUpdateUsageDescription</key>
+    <string>Ridecast can log your walks and rides to Apple Health as workouts, with the route attached.</string>
+    <key>NSHealthShareUsageDescription</key>
+    <string>Ridecast reads your body weight to better estimate calories burned on a ride.</string>
 </dict>
 </plist>

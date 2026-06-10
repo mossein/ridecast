@@ -28,6 +28,7 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     entitlements:
       path: Ridecast/Ridecast.entitlements
     dependencies:
@@ -39,6 +40,7 @@ targets:
     sources:
       - RidecastWidget
       - path: Ridecast/Engine/RideActivityAttributes.swift
+      - path: Ridecast/Models/WidgetSnapshot.swift
     settings:
       base:
         INFOPLIST_FILE: RidecastWidget/Info.plist
@@ -47,3 +49,5 @@ targets:
         CODE_SIGN_STYLE: Automatic
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: 1
+    entitlements:
+      path: RidecastWidget/RidecastWidget.entitlements
