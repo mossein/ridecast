@@ -1,0 +1,72 @@
+[
+  {
+    "id": "distillery-district",
+    "name": "Distillery District",
+    "lat": 43.6503,
+    "lon": -79.3596,
+    "trigger_radius_m": 60,
+    "facts": [
+      "This Victorian industrial complex was built in the 1830s as the Gooderham and Worts Distillery.",
+      "It's the largest collection of Victorian-era industrial architecture in North America.",
+      "The cobblestone streets are original — laid in the 1850s to absorb vibrations from horse-drawn carts."
+    ],
+    "vibe_note": "Quiet at night, gas lamp glow on Victorian brick",
+    "priority": 1
+  },
+  {
+    "id": "trinity-bellwoods",
+    "name": "Trinity Bellwoods Park",
+    "lat": 43.6474,
+    "lon": -79.4138,
+    "trigger_radius_m": 60,
+    "facts": [
+      "The park sits on the grounds of Trinity College, a Church of England school founded in 1851.",
+      "The white squirrel colony here is a genetic quirk — leucistic eastern grey squirrels.",
+      "The main limestone gates on Queen Street were moved from the college's original location when it relocated uptown."
+    ],
+    "vibe_note": "The hipster heartland, still active late even on weeknights",
+    "priority": 2
+  },
+  {
+    "id": "harbourfront",
+    "name": "Harbourfront Centre",
+    "lat": 43.6389,
+    "lon": -79.3810,
+    "trigger_radius_m": 60,
+    "facts": [
+      "The warehouses here stored grain and cargo from the 1920s through the 1960s.",
+      "The federal government reclaimed the land in 1972 after years of industrial decline.",
+      "The outdoor skating rink — the largest in Canada — is built over a former railway yard."
+    ],
+    "vibe_note": "Lake smell, empty docks, city skyline in the water at night",
+    "priority": 2
+  },
+  {
+    "id": "kensington-market",
+    "name": "Kensington Market",
+    "lat": 43.6547,
+    "lon": -79.4009,
+    "trigger_radius_m": 60,
+    "facts": [
+      "Kensington was a Jewish market district from the 1920s — the old delis and bakeries are now vintage shops.",
+      "The market survived multiple proposed demolitions, including a 1970s expressway that would have erased most of it.",
+      "Several Victorian houses still have original stable doors — horses were kept in backyards until the 1940s."
+    ],
+    "vibe_note": "Mural city, smells like incense and old wood late at night",
+    "priority": 2
+  },
+  {
+    "id": "corktown-common",
+    "name": "Corktown Common",
+    "lat": 43.6497,
+    "lon": -79.3543,
+    "trigger_radius_m": 60,
+    "facts": [
+      "This park was built in 2013 on a brownfield site that sat contaminated for decades after industrial use.",
+      "The marsh is engineered — it filters stormwater from the surrounding neighborhood before it enters the Don River.",
+      "The design references the old Cork Town neighborhood, one of Toronto's earliest Irish immigrant communities."
+    ],
+    "vibe_note": "Dead quiet at night, good sightline south to the Gardiner",
+    "priority": 3
+  }
+]

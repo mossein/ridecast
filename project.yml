@@ -1,0 +1,31 @@
+name: Ridecast
+options:
+  bundleIdPrefix: com.mossein
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.5"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1"
+
+targets:
+  Ridecast:
+    type: application
+    platform: iOS
+    sources:
+      - Ridecast
+    settings:
+      base:
+        INFOPLIST_FILE: Ridecast/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.mossein.ridecast
+        DEVELOPMENT_TEAM: 87E96K2W37
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: 1
+    entitlements:
+      path: Ridecast/Ridecast.entitlements

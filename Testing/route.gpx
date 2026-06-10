@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Ridecast" xmlns="http://www.topografix.com/GPX/1/1">
+  <!--
+    Toronto Night Ride simulation — 38 min, 5 POIs, 2-min waypoint intervals
+    To use: Xcode → Debug → Simulate Location → Add GPX File to Project
+    Cooldown gaps: Corktown→Distillery 4 min, Distillery→Harbourfront 8 min,
+                   Harbourfront→Trinity 10 min, Trinity→Kensington 6 min.
+    All exceed the 3-min global cooldown.
+  -->
+  <trk>
+    <name>Toronto Night Ride</name>
+    <trkseg>
+
+      <!-- Start: near Cherry Beach, heading northwest -->
+      <trkpt lat="43.6375" lon="-79.3430"><ele>76</ele><time>2026-06-09T22:00:00Z</time></trkpt>
+      <trkpt lat="43.6400" lon="-79.3465"><ele>76</ele><time>2026-06-09T22:02:00Z</time></trkpt>
+      <trkpt lat="43.6445" lon="-79.3500"><ele>77</ele><time>2026-06-09T22:04:00Z</time></trkpt>
+
+      <!-- ~236 m from Corktown Common → approach detection + prefetch fires here -->
+      <trkpt lat="43.6480" lon="-79.3525"><ele>77</ele><time>2026-06-09T22:06:00Z</time></trkpt>
+
+      <!-- TRIGGER: Corktown Common (43.6497, -79.3543) -->
+      <trkpt lat="43.6497" lon="-79.3543"><ele>78</ele><time>2026-06-09T22:08:00Z</time></trkpt>
+
+      <!-- ~205 m from Distillery → approach detection + prefetch fires here (4 min after Corktown) -->
+      <trkpt lat="43.6503" lon="-79.3570"><ele>78</ele><time>2026-06-09T22:10:00Z</time></trkpt>
+
+      <!-- TRIGGER: Distillery District (43.6503, -79.3596) — 4 min after Corktown ✓ -->
+      <trkpt lat="43.6503" lon="-79.3596"><ele>79</ele><time>2026-06-09T22:12:00Z</time></trkpt>
+
+      <!-- Heading south toward waterfront -->
+      <trkpt lat="43.6475" lon="-79.3660"><ele>78</ele><time>2026-06-09T22:14:00Z</time></trkpt>
+      <trkpt lat="43.6430" lon="-79.3720"><ele>77</ele><time>2026-06-09T22:16:00Z</time></trkpt>
+
+      <!-- ~339 m from Harbourfront → approach detection + prefetch fires here -->
+      <trkpt lat="43.6400" lon="-79.3770"><ele>76</ele><time>2026-06-09T22:18:00Z</time></trkpt>
+
+      <!-- TRIGGER: Harbourfront Centre (43.6389, -79.3810) — 8 min after Distillery ✓ -->
+      <trkpt lat="43.6389" lon="-79.3810"><ele>76</ele><time>2026-06-09T22:20:00Z</time></trkpt>
+
+      <!-- West along the waterfront -->
+      <trkpt lat="43.6365" lon="-79.3900"><ele>76</ele><time>2026-06-09T22:22:00Z</time></trkpt>
+      <trkpt lat="43.6350" lon="-79.4000"><ele>76</ele><time>2026-06-09T22:24:00Z</time></trkpt>
+
+      <!-- Turning north -->
+      <trkpt lat="43.6395" lon="-79.4060"><ele>77</ele><time>2026-06-09T22:26:00Z</time></trkpt>
+
+      <!-- ~346 m from Trinity Bellwoods → approach detection + prefetch fires here -->
+      <trkpt lat="43.6450" lon="-79.4110"><ele>79</ele><time>2026-06-09T22:28:00Z</time></trkpt>
+
+      <!-- TRIGGER: Trinity Bellwoods Park (43.6474, -79.4138) — 10 min after Harbourfront ✓ -->
+      <trkpt lat="43.6474" lon="-79.4138"><ele>79</ele><time>2026-06-09T22:30:00Z</time></trkpt>
+
+      <!-- Heading northeast toward Kensington -->
+      <trkpt lat="43.6500" lon="-79.4105"><ele>79</ele><time>2026-06-09T22:32:00Z</time></trkpt>
+
+      <!-- ~251 m from Kensington → approach detection + prefetch fires here -->
+      <trkpt lat="43.6545" lon="-79.4040"><ele>79</ele><time>2026-06-09T22:34:00Z</time></trkpt>
+
+      <!-- TRIGGER: Kensington Market (43.6547, -79.4009) — 6 min after Trinity ✓ -->
+      <trkpt lat="43.6547" lon="-79.4009"><ele>79</ele><time>2026-06-09T22:36:00Z</time></trkpt>
+
+      <!-- End: heading east -->
+      <trkpt lat="43.6545" lon="-79.3960"><ele>78</ele><time>2026-06-09T22:38:00Z</time></trkpt>
+
+    </trkseg>
+  </trk>
+</gpx>
