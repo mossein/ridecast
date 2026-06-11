@@ -1,24 +1,26 @@
 import Foundation
 
 /// Reads the user's currently-playing Spotify track via the Web API.
-/// Auth is a hardcoded long-lived refresh token (personal app — one-time
-/// terminal OAuth, no in-app flow). Every failure path returns nil so a
-/// Spotify hiccup can never block a narration.
+///
+/// Auth is per-user: an Authorization-Code-with-PKCE refresh token obtained through
+/// `SpotifyAuthController` and stored in the Keychain — no client secret lives in the app.
+/// The token is read from the Keychain on demand, so connect/disconnect take effect without
+/// rebuilding this client. Every failure path returns nil so a Spotify hiccup can never
+/// block a narration.
 actor SpotifyClient {
     private let clientId: String
-    private let clientSecret: String
-    private let refreshToken: String
     private var accessToken: String?
     private var tokenExpiry: Date = .distantPast
 
-    init(clientId: String, clientSecret: String, refreshToken: String) {
+    private static let tokenURL = URL(string: "https://accounts.spotify.com/api/token")!
+
+    init(clientId: String) {
         self.clientId = clientId
-        self.clientSecret = clientSecret
-        self.refreshToken = refreshToken
     }
 
+    /// True once the user has connected an account (a refresh token is in the Keychain).
     var isConfigured: Bool {
-        !clientId.isEmpty && !clientSecret.isEmpty && !refreshToken.isEmpty
+        !clientId.isEmpty && SpotifyTokenStore.hasRefreshToken
     }
 
     /// "Track — Artist" if something is actively playing, else nil.
@@ -42,24 +44,93 @@ actor SpotifyClient {
         }
     }
 
+    // MARK: - Auth code exchange (PKCE)
+
+    /// Exchange an authorization code for tokens (PKCE — no client secret) and persist the
+    /// refresh token to the Keychain. Returns true on success. Nil-safe: never throws.
+    func exchangeCode(_ code: String, verifier: String, redirectURI: String) async -> Bool {
+        do {
+            let (data, status): (Data, Int)
+            #if DEBUG
+            if SpotifyDebug.isStubbingExchange {
+                await MainActor.run {
+                    DebugLog.shared.log("Spotify: ⟦stub⟧ code-exchange — returning canned token response, no network")
+                }
+                (data, status) = (SpotifyDebug.cannedTokenJSON, 200)
+            } else {
+                (data, status) = try await postToken([
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirectURI,
+                    "client_id": clientId,
+                    "code_verifier": verifier
+                ])
+            }
+            #else
+            (data, status) = try await postToken([
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirectURI,
+                "client_id": clientId,
+                "code_verifier": verifier
+            ])
+            #endif
+
+            guard status == 200 else {
+                await MainActor.run { DebugLog.shared.log("Spotify: code exchange HTTP \(status)") }
+                return false
+            }
+            let token = try JSONDecoder().decode(TokenResponse.self, from: data)
+            guard let refresh = token.refreshToken else {
+                await MainActor.run { DebugLog.shared.log("Spotify: exchange response had no refresh_token") }
+                return false
+            }
+            SpotifyTokenStore.save(refresh)
+            accessToken = token.accessToken
+            tokenExpiry = Date().addingTimeInterval(TimeInterval(token.expiresIn - 60))
+            await MainActor.run {
+                DebugLog.shared.log("Spotify: code exchanged — refresh token saved to Keychain")
+            }
+            return true
+        } catch {
+            await MainActor.run { DebugLog.shared.log("Spotify: code exchange error — \(error.localizedDescription)") }
+            return false
+        }
+    }
+
+    // MARK: - Token refresh (PKCE)
+
     private func validAccessToken() async throws -> String {
         if let token = accessToken, Date() < tokenExpiry { return token }
+        guard let refresh = SpotifyTokenStore.refreshToken else { throw SpotifyError.notConnected }
 
-        var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
-        request.httpMethod = "POST"
-        let basic = Data("\(clientId):\(clientSecret)".utf8).base64EncodedString()
-        request.setValue("Basic \(basic)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = "grant_type=refresh_token&refresh_token=\(refreshToken)".data(using: .utf8)
+        let (data, status) = try await postToken([
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": clientId
+        ])
+        guard status == 200 else { throw SpotifyError.tokenRefreshFailed }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw SpotifyError.tokenRefreshFailed
-        }
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
         accessToken = token.accessToken
         tokenExpiry = Date().addingTimeInterval(TimeInterval(token.expiresIn - 60))
+        // Spotify may rotate the refresh token on refresh — persist the new one if present.
+        if let rotated = token.refreshToken { SpotifyTokenStore.save(rotated) }
         return token.accessToken
+    }
+
+    /// POST a form body to the token endpoint. PKCE means no Basic auth header — the client
+    /// id rides in the body and there is no secret.
+    private func postToken(_ fields: [String: String]) async throws -> (Data, Int) {
+        var request = URLRequest(url: Self.tokenURL)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = fields
+            .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0.value)" }
+            .joined(separator: "&")
+            .data(using: .utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
 
@@ -84,13 +155,16 @@ private struct CurrentlyPlaying: Decodable {
 private struct TokenResponse: Decodable {
     let accessToken: String
     let expiresIn: Int
+    let refreshToken: String?
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
         case expiresIn = "expires_in"
+        case refreshToken = "refresh_token"
     }
 }
 
 enum SpotifyError: Error {
     case tokenRefreshFailed
+    case notConnected
 }

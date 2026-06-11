@@ -22,6 +22,7 @@ final class AppState {
     var poiDistances: [String: Double] = [:]
     var locationEngine = LocationEngine()
     var rideEngine: RideEngine?
+    let spotifyAuth: SpotifyAuthController
     private let liveActivity = LiveActivityController()
     private let tts: HumeClient
     private let previewAudio = AudioSessionController()
@@ -116,6 +117,8 @@ final class AppState {
         let anthropic = GrokClient(apiKey: Secrets.xaiKey)
         let hume = HumeClient(apiKey: Secrets.humeKey, voice: Secrets.humeVoice)
         tts = hume
+        let spotify = SpotifyClient(clientId: Secrets.spotifyClientId)
+        spotifyAuth = SpotifyAuthController(clientId: Secrets.spotifyClientId, client: spotify)
         loadPOIs()
         let engine = RideEngine(
             pois: pois,
@@ -147,11 +150,6 @@ final class AppState {
         engine.onNeedsLocation = { [weak self] completion in
             self?.locationEngine.requestCurrentLocation { completion($0) }
         }
-        let spotify = SpotifyClient(
-            clientId: Secrets.spotifyClientId,
-            clientSecret: Secrets.spotifyClientSecret,
-            refreshToken: Secrets.spotifyRefreshToken
-        )
         engine.nowPlayingProvider = { await spotify.currentTrack() }
         engine.onNarrationChange = { [weak self] title in
             guard let self else { return }
@@ -186,11 +184,27 @@ final class AppState {
         }
 
         #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
         // Headless replay for CLI verification: `simctl launch … -ReplayAutostart YES`.
-        if ProcessInfo.processInfo.arguments.contains("-ReplayAutostart") {
+        if args.contains("-ReplayAutostart") {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2))
                 self?.setReplay(true)
+            }
+        }
+        // Auto-present the Spotify auth page: `simctl launch … -SpotifyConnectAutostart YES`.
+        if args.contains("-SpotifyConnectAutostart") {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                self?.spotifyAuth.connect()
+            }
+        }
+        // Exercise the code-exchange + Keychain path with a stubbed token response:
+        // `simctl launch … -SpotifyStubExchange YES`.
+        if args.contains("-SpotifyStubExchange") {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                await self?.spotifyAuth.debugExerciseExchange()
             }
         }
         #endif

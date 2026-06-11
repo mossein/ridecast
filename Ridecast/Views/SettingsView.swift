@@ -10,6 +10,7 @@ struct SettingsView: View {
                 VStack(spacing: 18) {
                     testButton
                     healthSection
+                    spotifySection
                     #if DEBUG
                     replaySection
                     #endif
@@ -71,6 +72,49 @@ struct SettingsView: View {
                 }
             }
             .tint(Theme.accent)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nightCard(18)
+    }
+
+    // MARK: - Spotify
+
+    private var spotifySection: some View {
+        let auth = appState.spotifyAuth
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("MUSIC").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 12) {
+                Image(systemName: auth.isConnected ? "checkmark.circle.fill" : "music.note")
+                    .foregroundStyle(auth.isConnected ? Theme.accent : Theme.textTertiary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Spotify")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(auth.isConnected
+                         ? "Connected — your music can color the stories"
+                         : "Connect to weave what you're playing into narration")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                if auth.isConnecting {
+                    ProgressView().controlSize(.small).tint(Theme.accent)
+                } else if auth.isConnected {
+                    Button("Disconnect") { auth.disconnect() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(.plain)
+                } else {
+                    Button("Connect") { auth.connect() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.night)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Theme.accent, in: .capsule)
+                        .buttonStyle(.plain)
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
