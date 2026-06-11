@@ -184,6 +184,16 @@ final class AppState {
         engine.unexploredDirProvider = { [weak self] coord in
             self?.journeys.unexploredDirection(from: coord)
         }
+
+        #if DEBUG
+        // Headless replay for CLI verification: `simctl launch … -ReplayAutostart YES`.
+        if ProcessInfo.processInfo.arguments.contains("-ReplayAutostart") {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                self?.setReplay(true)
+            }
+        }
+        #endif
     }
 
     let journeys = JourneyStore()
@@ -307,6 +317,35 @@ final class AppState {
             isPlaying: false
         )
     }
+
+    #if DEBUG
+    /// Replay Mode toggle (Settings). On: start a ride that takes its locations from
+    /// route.gpx instead of GPS, with the script/TTS APIs stubbed. Off: stop and sign off.
+    func setReplay(_ on: Bool) {
+        if on {
+            ReplayController.shared.configure(
+                locationEngine: locationEngine,
+                onStart: { [weak self] in self?.startReplayRide() },
+                onStop: { [weak self] in self?.stopRide() }
+            )
+            ReplayController.shared.start()
+        } else {
+            ReplayController.shared.stop()
+        }
+    }
+
+    /// Like startRide() but without touching real location authorization or the GPS manager —
+    /// the replay controller injects fixes directly.
+    private func startReplayRide() {
+        guard !isRiding else { return }
+        isRiding = true
+        rideLocations = []
+        journeys.startJourney(mode: rideEngine?.travelMode.noun ?? "ride")
+        liveActivity.start()
+        DebugLog.shared.log("AppState: replay ride started (simulated GPS)")
+        rideEngine?.startDynamicRide()
+    }
+    #endif
 
     func forcePrefetch(_ poi: POI) { rideEngine?.forcePrefetch(poi) }
     func forcePlay(_ poi: POI)    { rideEngine?.forcePlay(poi) }

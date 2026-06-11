@@ -67,6 +67,17 @@ final class LocationEngine: NSObject {
         }
     }
 
+#if DEBUG
+    /// Replay Mode entry point: inject a simulated fix through the exact same fan-out the
+    /// CLLocationManager delegate uses, so the whole pipeline runs with no real GPS.
+    func injectSimulatedLocation(_ loc: CLLocation) {
+        location = loc
+        onLocationUpdate?(loc)
+        if loc.course >= 0 { onHeadingUpdate?(loc.course) }
+        flushOneShot(loc)
+    }
+#endif
+
     private func flushOneShot(_ loc: CLLocation) {
         guard !oneShotHandlers.isEmpty else { return }
         let handlers = oneShotHandlers

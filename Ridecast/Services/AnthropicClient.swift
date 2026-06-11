@@ -166,6 +166,16 @@ final class GrokClient: ScriptGenerating {
     // MARK: - Shared completion
 
     private func complete(system: String, user: String) async throws -> String {
+        #if DEBUG
+        if ReplayFlags.isStubbingNetwork {
+            let fullSystem = system + "\n\n" + Self.temporalNote() + "\n\n" + Self.deliveryNote
+            await MainActor.run {
+                DebugLog.shared.log("⟦replay⟧ script API stubbed — prompt that WOULD be sent:\n--- SYSTEM ---\n\(fullSystem)\n--- USER ---\n\(user)")
+            }
+            return ReplayFlags.cannedScript()
+        }
+        #endif
+
         var request = URLRequest(url: URL(string: "https://api.x.ai/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")

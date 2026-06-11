@@ -19,6 +19,8 @@ targets:
     platform: iOS
     sources:
       - Ridecast
+      - path: Testing/route.gpx
+        buildPhase: resources
     settings:
       base:
         INFOPLIST_FILE: Ridecast/Info.plist
@@ -29,6 +31,7 @@ targets:
         CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
     entitlements:
       path: Ridecast/Ridecast.entitlements
     dependencies:
@@ -45,6 +48,7 @@ targets:
       base:
         INFOPLIST_FILE: RidecastWidget/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.mossein.ridecast.widget
+        TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_TEAM: 87E96K2W37
         CODE_SIGN_STYLE: Automatic
         MARKETING_VERSION: "1.0"

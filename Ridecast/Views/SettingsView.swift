@@ -10,6 +10,9 @@ struct SettingsView: View {
                 VStack(spacing: 18) {
                     testButton
                     healthSection
+                    #if DEBUG
+                    replaySection
+                    #endif
                     voiceSection
                     console
                 }
@@ -73,6 +76,42 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .nightCard(18)
     }
+
+    // MARK: - Replay (DEBUG)
+
+    #if DEBUG
+    private var replaySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("REPLAY (DEBUG)").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+            Toggle(isOn: Binding(
+                get: { ReplayController.shared.isActive },
+                set: { appState.setReplay($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Replay route.gpx")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("Simulate the Toronto night ride — no GPS, APIs stubbed")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .tint(Theme.accent)
+
+            Picker("Speed", selection: Binding(
+                get: { ReplayController.shared.speed },
+                set: { ReplayController.shared.speed = $0 }
+            )) {
+                ForEach(ReplayController.Speed.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(ReplayController.shared.isActive)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nightCard(18)
+    }
+    #endif
 
     // MARK: - Voice
 

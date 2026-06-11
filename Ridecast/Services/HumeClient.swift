@@ -34,6 +34,16 @@ final class HumeClient: SpeechSynthesizing {
     }
 
     private func synth(text: String, voice: String) async throws -> Data {
+        #if DEBUG
+        if ReplayFlags.isStubbingNetwork {
+            let preview = String(Self.stripTags(text).prefix(100))
+            await MainActor.run {
+                DebugLog.shared.log("⟦replay⟧ TTS API stubbed — would synthesize \(text.count) chars (voice \(voice)): \"\(preview)…\"")
+            }
+            return ReplayFlags.silentMP3
+        }
+        #endif
+
         var request = URLRequest(url: URL(string: "https://api.hume.ai/v0/tts/file")!)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Hume-Api-Key")
